@@ -1,0 +1,53 @@
+@baseUrl = http://localhost:5198
+@groupId = 20000000-0000-0000-0000-000000000001
+
+GET {{baseUrl}}/api/health
+Accept: application/json
+
+###
+
+GET {{baseUrl}}/api/groups/{{groupId}}/home
+Accept: application/json
+
+###
+
+GET {{baseUrl}}/api/groups/{{groupId}}
+Accept: application/json
+
+###
+
+GET {{baseUrl}}/api/groups/{{groupId}}/checkins?limit=10
+Accept: application/json
+
+###
+
+GET {{baseUrl}}/api/groups/{{groupId}}/checkins/today
+Accept: application/json
+
+###
+
+POST {{baseUrl}}/api/groups/{{groupId}}/checkins
+Content-Type: application/json
+
+{
+  "mood": "Happy",
+  "placeName": "Quan ca phe",
+  "latitude": 10.776889,
+  "longitude": 106.700806,
+  "videoUrl": "https://example.com/videos/current-user-checkin.mp4",
+  "note": "Video 3 giay"
+}
+
+###
+
+POST {{baseUrl}}/api/groups/{{groupId}}/chat/messages
+Content-Type: application/json
+
+{
+  "message": "Minh vua check-in xong."
+}
+
+###
+
+PUT {{baseUrl}}/api/notifications/read-all
+Accept: application/json
