@@ -1,0 +1,51 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tap_mood}
+      POSTGRES_USER: ${POSTGRES_USER:-tap_mood_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tap_mood_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - tap_mood_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tap_mood_user} -d ${POSTGRES_DB:-tap_mood}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_URLS: http://0.0.0.0:8080
+      ConnectionStrings__TapMoodDb: Host=db;Port=5432;Database=${POSTGRES_DB:-tap_mood};Username=${POSTGRES_USER:-tap_mood_user};Password=${POSTGRES_PASSWORD:-tap_mood_password}
+      Cors__AllowedOrigins: ${Cors__AllowedOrigins:-http://localhost:3000;http://localhost:5198;http://localhost:8080;http://localhost:5173;http://localhost:5000}
+      App__PublicBaseUrl: ${App__PublicBaseUrl:-http://localhost:5198}
+      App__UiBaseUrl: ${App__UiBaseUrl:-http://localhost:8080}
+      App__InviteLinkMode: ${App__InviteLinkMode:-scheme}
+      App__DeepLinkScheme: ${App__DeepLinkScheme:-tapmood}
+      Jwt__Issuer: ${Jwt__Issuer:-TapMood}
+      Jwt__Audience: ${Jwt__Audience:-TapMood}
+      Jwt__Secret: ${Jwt__Secret:-tapmood-development-secret-change-before-production-32bytes}
+      Jwt__CookieName: ${Jwt__CookieName:-tapmood.jwt}
+      Jwt__CookieSecure: ${Jwt__CookieSecure:-false}
+      Jwt__CookieSameSite: ${Jwt__CookieSameSite:-Lax}
+      Jwt__CookieDomain: ${Jwt__CookieDomain:-}
+      Gemini__ApiKey: ${Gemini__ApiKey:-}
+      Gemini__Model: ${Gemini__Model:-gemini-3.5-flash}
+      Google__ClientId: ${Google__ClientId:-}
+      Google__ClientSecret: ${Google__ClientSecret:-}
+      GoogleMaps__ApiKey: ${GoogleMaps__ApiKey:-}
+      Cloudinary__CloudName: ${CLOUDINARY_CLOUD_NAME:-}
+      Cloudinary__ApiKey: ${CLOUDINARY_API_KEY:-}
+      Cloudinary__ApiSecret: ${CLOUDINARY_API_SECRET:-}
+    ports:
+      - "5198:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  tap_mood_pgdata:

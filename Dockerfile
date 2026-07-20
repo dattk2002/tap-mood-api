@@ -1,11 +1,11 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
-COPY tap_mood_api/tap_mood_api.csproj tap_mood_api/
-RUN dotnet restore tap_mood_api/tap_mood_api.csproj
+COPY tap_mood_api.csproj ./
+RUN dotnet restore tap_mood_api.csproj
 
-COPY tap_mood_api/ tap_mood_api/
-RUN dotnet publish tap_mood_api/tap_mood_api.csproj -c Release -o /app/publish /p:UseAppHost=false
+COPY . .
+RUN dotnet publish tap_mood_api.csproj -c Release -o /app/publish /p:UseAppHost=false
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
