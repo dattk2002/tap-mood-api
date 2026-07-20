@@ -1,15 +1,29 @@
 {
   "version": 2,
-  "dgSpecHash": "+K06F/Zseb0=",
+  "dgSpecHash": "kVYuJjKKv6Y=",
   "success": true,
   "projectFilePath": "C:\\Users\\Bia\\Desktop\\TapMood\\tap_mood_api\\tap_mood_api.csproj",
   "expectedPackageFiles": [
+    "C:\\Users\\Bia\\.nuget\\packages\\libphonenumber-csharp\\9.0.34\\libphonenumber-csharp.9.0.34.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\microsoft.aspnetcore.authentication.jwtbearer\\10.0.9\\microsoft.aspnetcore.authentication.jwtbearer.10.0.9.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\microsoft.entityframeworkcore\\10.0.0-preview.7.25380.108\\microsoft.entityframeworkcore.10.0.0-preview.7.25380.108.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\microsoft.entityframeworkcore.abstractions\\10.0.0-preview.7.25380.108\\microsoft.entityframeworkcore.abstractions.10.0.0-preview.7.25380.108.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\microsoft.entityframeworkcore.relational\\10.0.0-preview.7.25380.108\\microsoft.entityframeworkcore.relational.10.0.0-preview.7.25380.108.nupkg.sha512",
     "C:\\Users\\Bia\\.nuget\\packages\\microsoft.extensions.apidescription.server\\6.0.5\\microsoft.extensions.apidescription.server.6.0.5.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\microsoft.identitymodel.abstractions\\8.0.1\\microsoft.identitymodel.abstractions.8.0.1.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\microsoft.identitymodel.jsonwebtokens\\8.0.1\\microsoft.identitymodel.jsonwebtokens.8.0.1.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\microsoft.identitymodel.logging\\8.0.1\\microsoft.identitymodel.logging.8.0.1.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\microsoft.identitymodel.protocols\\8.0.1\\microsoft.identitymodel.protocols.8.0.1.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\microsoft.identitymodel.protocols.openidconnect\\8.0.1\\microsoft.identitymodel.protocols.openidconnect.8.0.1.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\microsoft.identitymodel.tokens\\8.0.1\\microsoft.identitymodel.tokens.8.0.1.nupkg.sha512",
     "C:\\Users\\Bia\\.nuget\\packages\\microsoft.openapi\\1.2.3\\microsoft.openapi.1.2.3.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\npgsql\\9.0.3\\npgsql.9.0.3.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\npgsql.entityframeworkcore.postgresql\\10.0.0-preview.7\\npgsql.entityframeworkcore.postgresql.10.0.0-preview.7.nupkg.sha512",
     "C:\\Users\\Bia\\.nuget\\packages\\swashbuckle.aspnetcore\\6.5.0\\swashbuckle.aspnetcore.6.5.0.nupkg.sha512",
     "C:\\Users\\Bia\\.nuget\\packages\\swashbuckle.aspnetcore.swagger\\6.5.0\\swashbuckle.aspnetcore.swagger.6.5.0.nupkg.sha512",
     "C:\\Users\\Bia\\.nuget\\packages\\swashbuckle.aspnetcore.swaggergen\\6.5.0\\swashbuckle.aspnetcore.swaggergen.6.5.0.nupkg.sha512",
-    "C:\\Users\\Bia\\.nuget\\packages\\swashbuckle.aspnetcore.swaggerui\\6.5.0\\swashbuckle.aspnetcore.swaggerui.6.5.0.nupkg.sha512"
+    "C:\\Users\\Bia\\.nuget\\packages\\swashbuckle.aspnetcore.swaggerui\\6.5.0\\swashbuckle.aspnetcore.swaggerui.6.5.0.nupkg.sha512",
+    "C:\\Users\\Bia\\.nuget\\packages\\system.identitymodel.tokens.jwt\\8.0.1\\system.identitymodel.tokens.jwt.8.0.1.nupkg.sha512"
   ],
   "logs": []
 }

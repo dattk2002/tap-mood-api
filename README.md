@@ -1,12 +1,15 @@
 # TapMood API
 
-ASP.NET Core Minimal API cho app TapMood. API dang dung in-memory data de co the test nhanh qua Swagger truoc khi them database.
+ASP.NET Core Minimal API for TapMood. The API now uses EF Core with PostgreSQL and seeds starter data on an empty database.
 
-## Yeu cau
+## Requirements
 
-- .NET SDK 10.0 hoac moi hon.
+- .NET SDK 10.0 or newer
+- PostgreSQL 17 or newer
 
-## Chay API
+## Run locally
+
+Create the database first, then run:
 
 ```powershell
 cd tap_mood_api
@@ -26,12 +29,16 @@ Health check:
 GET http://localhost:5198/api/health
 ```
 
-## Nhom endpoint chinh
+Database setup and Docker steps are documented in `../DEPLOYMENT.md`.
+
+## Main endpoints
 
 - `GET /api/me`
 - `GET /api/groups`
 - `GET /api/groups/{groupId}`
 - `POST /api/groups`
+- `PUT /api/groups/{groupId}`
+- `DELETE /api/groups/{groupId}`
 - `GET /api/groups/{groupId}/home`
 - `GET /api/groups/{groupId}/members`
 - `POST /api/groups/{groupId}/invites`
@@ -39,6 +46,7 @@ GET http://localhost:5198/api/health
 - `GET /api/groups/{groupId}/checkins`
 - `GET /api/groups/{groupId}/checkins/today`
 - `POST /api/groups/{groupId}/checkins`
+- `DELETE /api/groups/{groupId}/checkins/{checkInId}`
 - `GET /api/groups/{groupId}/vlog-map/today`
 - `GET /api/groups/{groupId}/mood-sync/today`
 - `POST /api/groups/{groupId}/mood-sync/generate`
