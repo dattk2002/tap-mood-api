@@ -69,6 +69,10 @@ public sealed class TapMoodRealtimeHub(TapMoodDbContext db) : Hub
         var member = await db.GroupMembers.Include(item => item.User).FirstOrDefaultAsync(item => item.GroupId == groupId && item.UserId == userId);
         if (member?.User is null) return;
         Guid? recipient = Guid.TryParse(recipientUserId, out var parsedRecipient) ? parsedRecipient : null;
+        if (recipient.HasValue && await db.UserBlocks.AnyAsync(item =>
+                (item.BlockerUserId == userId && item.BlockedUserId == recipient.Value) ||
+                (item.BlockerUserId == recipient.Value && item.BlockedUserId == userId)))
+            return;
         var payload = new TypingDto(groupId, userId, member.User.DisplayName, member.User.AvatarUrl, recipient, isTyping);
         if (recipient.HasValue)
             await Clients.Group(UserGroup(recipient.Value)).SendAsync("chat.typing.changed", payload);

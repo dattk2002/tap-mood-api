@@ -22,17 +22,34 @@ public static class PasswordHasher
 
     public static bool Verify(string password, string hash)
     {
-        var parts = hash.Split('.');
-        if (parts.Length != 3 || !int.TryParse(parts[0], out var iterations)) return false;
+        try
+        {
+            var parts = hash.Split('.');
+            if (parts.Length != 3 ||
+                !int.TryParse(parts[0], out var iterations) ||
+                iterations <= 0)
+            {
+                return false;
+            }
 
-        var salt = Convert.FromBase64String(parts[1]);
-        var expected = Convert.FromBase64String(parts[2]);
-        var actual = Rfc2898DeriveBytes.Pbkdf2(
-            password,
-            salt,
-            iterations,
-            HashAlgorithmName.SHA256,
-            expected.Length);
-        return CryptographicOperations.FixedTimeEquals(actual, expected);
+            var salt = Convert.FromBase64String(parts[1]);
+            var expected = Convert.FromBase64String(parts[2]);
+            if (salt.Length == 0 || expected.Length == 0) return false;
+            var actual = Rfc2898DeriveBytes.Pbkdf2(
+                password,
+                salt,
+                iterations,
+                HashAlgorithmName.SHA256,
+                expected.Length);
+            return CryptographicOperations.FixedTimeEquals(actual, expected);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
     }
 }

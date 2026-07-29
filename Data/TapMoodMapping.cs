@@ -18,8 +18,18 @@ public static class TapMoodMapping
         !string.IsNullOrWhiteSpace(user.CountryCode) &&
         (!string.IsNullOrWhiteSpace(user.AvatarUrl) || !string.IsNullOrWhiteSpace(user.AvatarPreset));
 
-    public static GroupDto ToDto(this Group group, int checkedInTodayCount) =>
-        new(group.Id, group.Name, group.Description, group.ExpectedMemberCount, checkedInTodayCount, group.CreatedAt);
+    public static GroupDto ToDto(this Group group, int checkedInTodayCount, int memberCount = 0) =>
+        new(
+            group.Id,
+            group.Name,
+            group.Description,
+            group.ExpectedMemberCount,
+            checkedInTodayCount,
+            group.CreatedAt,
+            group.OwnerUserId,
+            group.AvatarUrl,
+            group.AvatarPreset,
+            memberCount);
 
     public static MemberStatusDto ToDto(this GroupMember member, Guid currentUserId) =>
         new(
@@ -34,7 +44,11 @@ public static class TapMoodMapping
             member.UserId == currentUserId,
             member.User?.AvatarUrl,
             member.LastCheckInAt,
-            member.HasCheckedInToday);
+            member.HasCheckedInToday,
+            member.RoleId,
+            member.Role?.Name,
+            member.Role?.Color,
+            member.User?.Username);
 
     private static int? Age(DateOnly? birthDate)
     {
@@ -63,8 +77,10 @@ public static class TapMoodMapping
         new(notification.Id, notification.Title, notification.Body, notification.IsRead, notification.CreatedAt);
 
     public static ChatMessageDto ToDto(this ChatMessage message, string status = "sent") =>
-        new(message.Id, message.GroupId, message.UserId, message.RecipientUserId, message.User?.DisplayName ?? string.Empty, message.Message, status, message.CreatedAt, message.ReplyToMessageId, message.IsRecalled, SenderAvatarUrl: message.User?.AvatarUrl);
+        new(message.Id, message.GroupId, message.UserId, message.RecipientUserId, message.User?.DisplayName ?? string.Empty, message.Message, status, message.CreatedAt, message.ReplyToMessageId, message.IsRecalled, SenderAvatarUrl: message.User?.AvatarUrl, IsAiGenerated: message.IsAiGenerated, AiModel: message.AiModel);
 
     public static SettingsDto ToDto(this AppSettings settings) =>
-        new(settings.CheckInIntervalMinutes, settings.SharePreciseLocation, settings.EnableNotifications, settings.AutoGenerateMoodSync, settings.DailyVlogMergeTime);
+        new(settings.CheckInIntervalMinutes, settings.SharePreciseLocation, settings.EnableNotifications,
+            settings.AutoGenerateMoodSync, settings.DailyVlogMergeTime,
+            settings.CheckInSlotTimes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList());
 }

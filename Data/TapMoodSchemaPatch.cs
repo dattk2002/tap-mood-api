@@ -28,7 +28,8 @@ public static class TapMoodSchemaPatch
             ALTER TABLE "Users"
                 ADD COLUMN IF NOT EXISTS "HideActiveStatus" boolean NOT NULL DEFAULT false,
                 ADD COLUMN IF NOT EXISTS "LastActiveAt" timestamp with time zone NULL,
-                ADD COLUMN IF NOT EXISTS "DarkMode" boolean NOT NULL DEFAULT false;
+                ADD COLUMN IF NOT EXISTS "DarkMode" boolean NOT NULL DEFAULT false,
+                ADD COLUMN IF NOT EXISTS "AvatarPublicId" character varying(300) NULL;
 
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_Users_Username"
                 ON "Users" ("Username") WHERE "Username" IS NOT NULL;
@@ -37,7 +38,14 @@ public static class TapMoodSchemaPatch
 
             ALTER TABLE "CheckIns"
                 ALTER COLUMN "Latitude" DROP NOT NULL,
-                ALTER COLUMN "Longitude" DROP NOT NULL;
+                ALTER COLUMN "Longitude" DROP NOT NULL,
+                ADD COLUMN IF NOT EXISTS "CloudinaryPublicId" character varying(300) NULL,
+                ADD COLUMN IF NOT EXISTS "CloudinaryResourceType" character varying(12) NULL,
+                ADD COLUMN IF NOT EXISTS "MediaStatus" character varying(24) NOT NULL DEFAULT 'ready',
+                ADD COLUMN IF NOT EXISTS "MediaWidth" integer NULL,
+                ADD COLUMN IF NOT EXISTS "MediaHeight" integer NULL,
+                ADD COLUMN IF NOT EXISTS "MediaDurationMs" bigint NULL,
+                ADD COLUMN IF NOT EXISTS "MediaBytes" bigint NULL;
 
             ALTER TABLE "GroupMembers"
                 ADD COLUMN IF NOT EXISTS "Nickname" character varying(80) NOT NULL DEFAULT '',
@@ -55,9 +63,25 @@ public static class TapMoodSchemaPatch
                 "MediaType" character varying(12) NOT NULL, "FileName" character varying(240) NOT NULL,
                 "SizeBytes" bigint NOT NULL, CONSTRAINT "PK_ChatMedia" PRIMARY KEY ("Id")
             );
+            ALTER TABLE "ChatMedia"
+                ADD COLUMN IF NOT EXISTS "Status" character varying(24) NOT NULL DEFAULT 'ready',
+                ADD COLUMN IF NOT EXISTS "Width" integer NULL,
+                ADD COLUMN IF NOT EXISTS "Height" integer NULL,
+                ADD COLUMN IF NOT EXISTS "DurationMs" bigint NULL;
             CREATE TABLE IF NOT EXISTS "ChatReactions" (
                 "Id" uuid NOT NULL, "MessageId" uuid NOT NULL, "UserId" uuid NOT NULL,
                 "Emoji" character varying(8) NOT NULL, CONSTRAINT "PK_ChatReactions" PRIMARY KEY ("Id")
+            );
+            CREATE TABLE IF NOT EXISTS "PendingMediaUploads" (
+                "Id" uuid NOT NULL, "UserId" uuid NOT NULL,
+                "PublicId" character varying(300) NOT NULL,
+                "ResourceType" character varying(12) NOT NULL,
+                "Url" character varying(500) NOT NULL,
+                "SizeBytes" bigint NOT NULL,
+                "Width" integer NULL, "Height" integer NULL, "DurationMs" bigint NULL,
+                "CreatedAt" timestamp with time zone NOT NULL,
+                "CommittedAt" timestamp with time zone NULL,
+                CONSTRAINT "PK_PendingMediaUploads" PRIMARY KEY ("Id")
             );
             CREATE TABLE IF NOT EXISTS "ChatMessagePins" (
                 "Id" uuid NOT NULL, "MessageId" uuid NOT NULL, "UserId" uuid NOT NULL,
@@ -165,6 +189,8 @@ public static class TapMoodSchemaPatch
             CREATE INDEX IF NOT EXISTS "IX_ChatMessageReads_UserId_ReadAt"
                 ON "ChatMessageReads" ("UserId", "ReadAt");
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_ChatReactions_MessageId_UserId" ON "ChatReactions" ("MessageId", "UserId");
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_PendingMediaUploads_PublicId" ON "PendingMediaUploads" ("PublicId");
+            CREATE INDEX IF NOT EXISTS "IX_PendingMediaUploads_UserId_CreatedAt" ON "PendingMediaUploads" ("UserId", "CreatedAt");
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_ChatMessagePins_MessageId_UserId" ON "ChatMessagePins" ("MessageId", "UserId");
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_ChatMessageHidden_MessageId_UserId" ON "ChatMessageHidden" ("MessageId", "UserId");
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_CheckInReactions_CheckInId_UserId" ON "CheckInReactions" ("CheckInId", "UserId");
