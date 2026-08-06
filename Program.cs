@@ -1,5 +1,6 @@
 ﻿using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
+using System.Text.Json;
 using System.Text;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -22,9 +23,12 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
 });
 builder.Services.Configure<FormOptions>(options =>
-    options.MultipartBodyLengthLimit = 60L * 1024 * 1024);
+{
+    options.MultipartBodyLengthLimit = ChatMediaPolicy.MaxRequestBytes;
+    options.MemoryBufferThreshold = 1024 * 1024;
+});
 builder.WebHost.ConfigureKestrel(options =>
-    options.Limits.MaxRequestBodySize = 60L * 1024 * 1024);
+    options.Limits.MaxRequestBodySize = ChatMediaPolicy.MaxRequestBytes);
 
 builder.Services.AddDbContext<TapMoodDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("TapMoodDb")));
@@ -39,9 +43,15 @@ builder.Services.AddHttpClient();
 builder.Services.AddSingleton<IGoogleIdTokenVerifier, GoogleIdTokenVerifier>();
 builder.Services.AddSingleton<CloudinaryMediaService>();
 builder.Services.AddSingleton<MediaProcessingService>();
+builder.Services.AddHttpClient<KlipyGifService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
 builder.Services.AddHostedService<PendingMediaCleanupService>();
 builder.Services.AddSingleton<ChatMediaJobQueue>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<ChatMediaJobQueue>());
+builder.Services.AddScoped<ChatVideoUploadService>();
+builder.Services.AddHostedService<ChatVideoUploadCleanupService>();
 builder.Services.AddHttpClient<GeminiMoodAssistantService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(20);
@@ -139,6 +149,7 @@ builder.Services.AddSwaggerGen(options =>
 });
 
 var app = builder.Build();
+app.MapChatVideoUploadEndpoints();
 
 using (var scope = app.Services.CreateScope())
 {
@@ -510,6 +521,53 @@ app.MapGet("/api/me", async (ClaimsPrincipal principal, TapMoodDbContext db) =>
     .WithName("GetCurrentUser")
     .RequireAuthorization();
 
+app.MapPut("/api/me/status", async (
+    UpdateStatusRequest request,
+    ClaimsPrincipal principal,
+    TapMoodDbContext db,
+    IHubContext<TapMoodRealtimeHub> realtime) =>
+{
+    var validation = Validate(request);
+    if (validation is not null) return validation;
+    var allowed = new[] { "online", "idle", "dnd", "invisible" };
+    if (!allowed.Contains(request.ActivityStatus, StringComparer.OrdinalIgnoreCase))
+        return Results.BadRequest(ErrorResponse.From("invalid_activity_status", "Activity status is not supported."));
+    var user = await db.Users.FindAsync(GetCurrentUserId(principal));
+    if (user is null) return Results.NotFound(ErrorResponse.From("user_not_found", "Current user was not found."));
+    user.StatusNote = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
+    user.ActivityStatus = request.ActivityStatus.ToLowerInvariant();
+    user.ActivityStatusExpiresAt = string.IsNullOrWhiteSpace(user.StatusNote)
+        ? null
+        : request.ExpiresAt ?? DateTimeOffset.UtcNow.AddDays(1);
+    user.HideActiveStatus = user.ActivityStatus == "invisible";
+    user.LastActiveAt = DateTimeOffset.UtcNow;
+    await db.SaveChangesAsync();
+    var visible = user.ActivityStatus != "invisible" && !user.HideActiveStatus;
+    var groupIds = await db.GroupMembers
+        .Where(member => member.UserId == user.Id)
+        .Select(member => member.GroupId)
+        .ToListAsync();
+    foreach (var groupId in groupIds)
+        await realtime.Clients.Group(TapMoodRealtimeHub.GroupRoom(groupId))
+            .SendAsync(
+                "chat.presence.changed",
+                new PresenceDto(
+                    user.Id,
+                    visible,
+                    visible ? user.LastActiveAt : null,
+                    visible));
+    return Results.Ok(user.ToDto());
+}).WithTags("Users").WithName("UpdateMyStatus").RequireAuthorization();
+
+app.MapPost("/api/me/heartbeat", async (ClaimsPrincipal principal, TapMoodDbContext db, CancellationToken cancellationToken) =>
+{
+    var user = await db.Users.FindAsync([GetCurrentUserId(principal)], cancellationToken);
+    if (user is null) return Results.NotFound(ErrorResponse.From("user_not_found", "Current user was not found."));
+    user.LastActiveAt = DateTimeOffset.UtcNow;
+    await db.SaveChangesAsync(cancellationToken);
+    return Results.Ok(new HeartbeatDto(user.LastActiveAt.Value, user.ActivityStatus));
+}).WithTags("Users").WithName("Heartbeat").RequireAuthorization();
+
 app.MapGet("/api/me/export", async (
     ClaimsPrincipal principal,
     TapMoodDbContext db,
@@ -842,7 +900,7 @@ app.MapPut("/api/groups/{groupId:guid}/me/nickname", async (Guid groupId, Update
     var member = await db.GroupMembers.Include(item => item.User)
         .FirstOrDefaultAsync(item => item.GroupId == groupId && item.UserId == userId);
     if (member is null) return Results.NotFound(ErrorResponse.From("membership_not_found", "Membership was not found."));
-    member.Nickname = request.Nickname.Trim();
+    member.Nickname = request.Nickname?.Trim() ?? string.Empty;
     await db.SaveChangesAsync();
     return Results.Ok(member.ToDto(userId));
 })
@@ -880,7 +938,7 @@ app.MapPut("/api/groups/{groupId:guid}/me/preferences", async (
         item => item.GroupId == groupId && item.UserId == userId);
     if (member is null)
         return Results.NotFound(ErrorResponse.From("membership_not_found", "Membership was not found."));
-    member.Nickname = request.Nickname.Trim();
+    member.Nickname = request.Nickname?.Trim() ?? string.Empty;
     member.EnableNotifications = request.EnableNotifications;
     member.SharePreciseLocation = request.SharePreciseLocation;
     await db.SaveChangesAsync();
@@ -949,7 +1007,7 @@ app.MapPost("/api/groups", async (CreateGroupRequest request, ClaimsPrincipal pr
 
     db.Groups.Add(group);
     var roles = await authorization.CreateDefaultRolesAsync(db, group.Id);
-    db.GroupMembers.Add(new GroupMember
+    var ownerMember = new GroupMember
     {
         Id = Guid.NewGuid(),
         GroupId = group.Id,
@@ -958,6 +1016,39 @@ app.MapPost("/api/groups", async (CreateGroupRequest request, ClaimsPrincipal pr
         Mood = MoodType.Neutral,
         Tags = string.Empty,
         RoleId = roles["Owner"].Id
+    };
+    db.GroupMembers.Add(ownerMember);
+    db.GroupMemberRoles.Add(new GroupMemberRole
+    {
+        GroupMemberId = ownerMember.Id,
+        RoleId = roles["Owner"].Id,
+        AssignedAt = DateTimeOffset.UtcNow,
+        AssignedByUserId = ownerUserId
+    });
+    var groupConversation = new Conversation
+    {
+        Id = Guid.NewGuid(),
+        GroupId = group.Id,
+        Type = "group",
+        CreatedAt = group.CreatedAt
+    };
+    db.Conversations.Add(groupConversation);
+    db.ConversationParticipants.Add(new ConversationParticipant
+    {
+        ConversationId = groupConversation.Id,
+        UserId = ownerUserId,
+        JoinedAt = group.CreatedAt
+    });
+    db.ChatMessages.Add(new ChatMessage
+    {
+        Id = Guid.NewGuid(),
+        GroupId = group.Id,
+        ConversationId = groupConversation.Id,
+        UserId = ownerUserId,
+        Message = "group.created",
+        SystemKey = "group.created",
+        SystemDataJson = JsonSerializer.Serialize(new { groupName = group.Name }),
+        CreatedAt = group.CreatedAt
     });
 
     await db.SaveChangesAsync();
@@ -1066,6 +1157,7 @@ app.MapGet("/api/groups/{groupId:guid}/home", async (Guid groupId, ClaimsPrincip
     var settings = await GetGroupSettingsEntity(db, groupId);
     var todayCounts = await GetTodayCheckInCounts(db);
     var members = await db.GroupMembers.Include(member => member.User).Include(member => member.Role)
+        .Include(member => member.Roles).ThenInclude(link => link.Role)
         .Where(member => member.GroupId == groupId)
         .OrderByDescending(member => member.UserId == currentUserId)
         .ThenBy(member => member.User!.DisplayName)
@@ -1078,7 +1170,7 @@ app.MapGet("/api/groups/{groupId:guid}/home", async (Guid groupId, ClaimsPrincip
         BuildCheckInStatus(groupId, settings),
         members.Select(member => member.ToDto(currentUserId)).ToList(),
         await BuildVlogMap(db, groupId, cloudinary),
-        await BuildMoodSync(db, groupId, settings, moodAssistant),
+        await BuildMoodSync(db, groupId, settings, moodAssistant, false, false),
         await BuildDailyLog(db, groupId, settings),
         unread));
 })
@@ -1093,6 +1185,7 @@ app.MapGet("/api/groups/{groupId:guid}/members", async (Guid groupId, ClaimsPrin
     if (!await IsGroupMember(db, groupId, currentUserId)) return Results.Forbid();
 
     var members = await db.GroupMembers.Include(member => member.User).Include(member => member.Role)
+        .Include(member => member.Roles).ThenInclude(link => link.Role)
         .Where(member => member.GroupId == groupId)
         .OrderByDescending(member => member.UserId == currentUserId)
         .ThenBy(member => member.User!.DisplayName)
@@ -1103,6 +1196,151 @@ app.MapGet("/api/groups/{groupId:guid}/members", async (Guid groupId, ClaimsPrin
     .WithTags("Members")
     .WithName("GetGroupMembers")
     .RequireAuthorization();
+
+app.MapGet("/api/groups/{groupId:guid}/presence", async (Guid groupId, ClaimsPrincipal principal, TapMoodDbContext db) =>
+{
+    var currentUserId = GetCurrentUserId(principal);
+    if (!await IsGroupMember(db, groupId, currentUserId)) return Results.Forbid();
+    var members = await db.GroupMembers
+        .Where(member => member.GroupId == groupId)
+        .Select(member => new MemberPresenceDto(
+            member.UserId,
+            member.User != null && member.User.ActivityStatus != "invisible" && !member.User.HideActiveStatus && member.User.LastActiveAt.HasValue && DateTimeOffset.UtcNow - member.User.LastActiveAt.Value < TimeSpan.FromMinutes(2),
+            member.User != null && member.User.ActivityStatus != "invisible" && !member.User.HideActiveStatus
+                ? member.User.LastActiveAt
+                : null,
+            member.User == null ? "online" : member.User.ActivityStatus,
+            member.User != null && member.User.ActivityStatus != "invisible" && !member.User.HideActiveStatus))
+        .ToListAsync();
+    return Results.Ok(members);
+}).WithTags("Members").WithName("GetGroupPresence").RequireAuthorization();
+
+app.MapGet("/api/groups/{groupId:guid}/me/access", async (
+    Guid groupId,
+    ClaimsPrincipal principal,
+    TapMoodDbContext db,
+    GroupAuthorizationService authorization) =>
+{
+    var userId = GetCurrentUserId(principal);
+    if (!await IsGroupMember(db, groupId, userId)) return Results.Forbid();
+    var group = await db.Groups.FindAsync(groupId);
+    if (group is null) return Results.NotFound();
+    var member = await db.GroupMembers
+        .Where(item => item.GroupId == groupId && item.UserId == userId)
+        .Select(item => new { item.Id, item.RoleId })
+        .SingleAsync();
+    var systemRoles = await db.GroupRoles
+        .Where(role => role.GroupId == groupId && role.IsSystem &&
+            (db.GroupMemberRoles.Any(link =>
+                link.GroupMemberId == member.Id && link.RoleId == role.Id) ||
+             member.RoleId == role.Id))
+        .OrderBy(role => role.Position)
+        .Select(role => role.Name)
+        .ToArrayAsync();
+    return Results.Ok(new GroupAccessDto(
+        await authorization.GetPermissionsAsync(db, groupId, userId),
+        systemRoles,
+        group.OwnerUserId == userId));
+}).WithTags("Members").WithName("GetOwnGroupAccess").RequireAuthorization();
+
+app.MapPost("/api/groups/{groupId:guid}/leave", async (
+    Guid groupId,
+    LeaveGroupRequest request,
+    ClaimsPrincipal principal,
+    TapMoodDbContext db,
+    AuditService audit) =>
+{
+    var userId = GetCurrentUserId(principal);
+    var group = await db.Groups.FindAsync(groupId);
+    if (group is null) return Results.NotFound(
+        ErrorResponse.From("group_not_found", "Group was not found."));
+    var member = await db.GroupMembers.Include(item => item.User)
+        .SingleOrDefaultAsync(item => item.GroupId == groupId && item.UserId == userId);
+    if (member is null) return Results.NotFound(
+        ErrorResponse.From("membership_not_found", "Membership was not found."));
+
+    var heldSystemRoles = await db.GroupRoles
+        .Where(role => role.GroupId == groupId && role.IsSystem &&
+            (db.GroupMemberRoles.Any(link =>
+                link.GroupMemberId == member.Id && link.RoleId == role.Id) ||
+             member.RoleId == role.Id))
+        .ToListAsync();
+
+    if (group.OwnerUserId == userId)
+    {
+        if (!request.SuccessorOwnerUserId.HasValue)
+            return Results.Conflict(ErrorResponse.From(
+                "owner_successor_required",
+                "Transfer ownership to another member before leaving."));
+        var successor = await db.GroupMembers.SingleOrDefaultAsync(item =>
+            item.GroupId == groupId &&
+            item.UserId == request.SuccessorOwnerUserId.Value &&
+            item.UserId != userId);
+        if (successor is null)
+            return Results.BadRequest(ErrorResponse.From(
+                "invalid_owner_successor", "Choose another member of this group."));
+        var ownerRole = await db.GroupRoles.SingleAsync(role =>
+            role.GroupId == groupId && role.IsLeader);
+        if (!await db.GroupMemberRoles.AnyAsync(link =>
+                link.GroupMemberId == successor.Id && link.RoleId == ownerRole.Id))
+            db.GroupMemberRoles.Add(new GroupMemberRole
+            {
+                GroupMemberId = successor.Id,
+                RoleId = ownerRole.Id,
+                AssignedAt = DateTimeOffset.UtcNow,
+                AssignedByUserId = userId
+            });
+        successor.RoleId = ownerRole.Id;
+        group.OwnerUserId = successor.UserId;
+        audit.Record(db, userId, "group.owner_transferred", "user",
+            successor.UserId, groupId);
+    }
+    else
+    {
+        foreach (var role in heldSystemRoles.Where(role =>
+                     role.Name is "Admin" or "Moderator"))
+        {
+            var anotherHolderExists = await db.GroupMembers.AnyAsync(other =>
+                other.GroupId == groupId &&
+                other.Id != member.Id &&
+                (other.RoleId == role.Id ||
+                 db.GroupMemberRoles.Any(link =>
+                     link.GroupMemberId == other.Id && link.RoleId == role.Id)));
+            if (!anotherHolderExists)
+                return Results.Conflict(ErrorResponse.From(
+                    "role_successor_required",
+                    $"Assign the {role.Name} role to another member before leaving."));
+        }
+    }
+
+    var groupConversation = await db.Conversations.SingleOrDefaultAsync(item =>
+        item.GroupId == groupId && item.Type == "group");
+    if (groupConversation is not null)
+    {
+        db.ChatMessages.Add(new ChatMessage
+        {
+            Id = Guid.NewGuid(),
+            GroupId = groupId,
+            ConversationId = groupConversation.Id,
+            UserId = userId,
+            Message = "member.left",
+            SystemKey = "member.left",
+            SystemDataJson = JsonSerializer.Serialize(new
+            {
+                userId,
+                displayName = member.User?.DisplayName ?? member.Nickname
+            }),
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+        var participant = await db.ConversationParticipants.FindAsync(
+            groupConversation.Id, userId);
+        if (participant is not null) db.ConversationParticipants.Remove(participant);
+    }
+    db.GroupMembers.Remove(member);
+    audit.Record(db, userId, "member.left", "user", userId, groupId);
+    await db.SaveChangesAsync();
+    return Results.NoContent();
+}).WithTags("Members").WithName("LeaveGroup").RequireAuthorization();
 
 app.MapGet("/api/groups/{groupId:guid}/roles", async (
     Guid groupId,
@@ -1137,13 +1375,18 @@ app.MapPost("/api/groups/{groupId:guid}/roles", async (
     string[] permissions;
     try { permissions = GroupAuthorizationService.NormalizePermissions(request.Permissions); }
     catch (ArgumentException error) { return Results.BadRequest(ErrorResponse.From("invalid_permission", error.Message)); }
+    var actorId = GetCurrentUserId(principal);
+    var actorPermissions = await authorization.GetPermissionsAsync(db, groupId, actorId);
+    if (permissions.Except(actorPermissions, StringComparer.OrdinalIgnoreCase).Any())
+        return Results.Forbid();
     var name = request.Name.Trim();
     if (await db.GroupRoles.AnyAsync(role => role.GroupId == groupId && role.Name.ToLower() == name.ToLower()))
         return Results.Conflict(ErrorResponse.From("role_name_exists", "A role with this name already exists."));
     var role = new GroupRole
     {
         Id = Guid.NewGuid(), GroupId = groupId, Name = name, Color = request.Color.ToUpperInvariant(),
-        Position = (await db.GroupRoles.Where(item => item.GroupId == groupId).MaxAsync(item => (int?)item.Position) ?? 0) + 1
+        Position = (await db.GroupRoles.Where(item => item.GroupId == groupId).MaxAsync(item => (int?)item.Position) ?? 0) + 1,
+        IconEmoji = string.IsNullOrWhiteSpace(request.IconEmoji) ? null : request.IconEmoji.Trim()
     };
     db.GroupRoles.Add(role);
     GroupAuthorizationService.ReplacePermissions(db, role, permissions);
@@ -1174,9 +1417,34 @@ app.MapPut("/api/groups/{groupId:guid}/roles/{roleId:guid}", async (
     string[] permissions;
     try { permissions = GroupAuthorizationService.NormalizePermissions(request.Permissions); }
     catch (ArgumentException error) { return Results.BadRequest(ErrorResponse.From("invalid_permission", error.Message)); }
+    var actorId = GetCurrentUserId(principal);
+    var actorPermissions = await authorization.GetPermissionsAsync(db, groupId, actorId);
+    if (permissions.Except(actorPermissions, StringComparer.OrdinalIgnoreCase).Any())
+        return Results.Forbid();
+    var group = await db.Groups.FindAsync(groupId);
+    if (group?.OwnerUserId != actorId)
+    {
+        var actorMemberId = await db.GroupMembers
+            .Where(item => item.GroupId == groupId && item.UserId == actorId)
+            .Select(item => item.Id).SingleAsync();
+        var actorTopPosition = await db.GroupRoles
+            .Where(item => db.GroupMemberRoles.Any(link =>
+                link.GroupMemberId == actorMemberId && link.RoleId == item.Id))
+            .MinAsync(item => (int?)item.Position);
+        if (!actorTopPosition.HasValue ||
+            role.Position <= actorTopPosition.Value ||
+            request.Position <= actorTopPosition.Value)
+            return Results.Forbid();
+    }
     role.Name = request.Name.Trim();
     role.Color = request.Color.ToUpperInvariant();
     role.Position = Math.Max(3, request.Position);
+    role.IconEmoji = string.IsNullOrWhiteSpace(request.IconEmoji) ? null : request.IconEmoji.Trim();
+    if (role.IconEmoji is not null)
+    {
+        role.IconUrl = null;
+        role.IconPublicId = null;
+    }
     GroupAuthorizationService.ReplacePermissions(db, role, permissions);
     audit.Record(db, GetCurrentUserId(principal), "role.updated", "role", role.Id, groupId,
         new { role.Name, role.Color, permissions, role.Position });
@@ -1199,6 +1467,9 @@ app.MapDelete("/api/groups/{groupId:guid}/roles/{roleId:guid}", async (
     var role = await db.GroupRoles.SingleOrDefaultAsync(item => item.Id == roleId && item.GroupId == groupId);
     if (role is null) return Results.NotFound();
     if (role.IsSystem) return Results.Conflict(ErrorResponse.From("system_role_immutable", "Default roles cannot be deleted."));
+    if (!await CanManageRoleAsync(
+            db, groupId, GetCurrentUserId(principal), role.Position))
+        return Results.Forbid();
     if (await db.GroupMembers.AnyAsync(item => item.RoleId == roleId))
         return Results.Conflict(ErrorResponse.From("role_in_use", "Move members to another role before deleting it."));
     db.GroupRoles.Remove(role);
@@ -1207,6 +1478,58 @@ app.MapDelete("/api/groups/{groupId:guid}/roles/{roleId:guid}", async (
     await db.SaveChangesAsync();
     return Results.NoContent();
 }).WithTags("Roles").WithName("DeleteGroupRole").RequireAuthorization();
+
+app.MapPost("/api/groups/{groupId:guid}/roles/{roleId:guid}/icon", async (
+    Guid groupId,
+    Guid roleId,
+    IFormFile file,
+    ClaimsPrincipal principal,
+    TapMoodDbContext db,
+    GroupAuthorizationService authorization,
+    MediaProcessingService mediaProcessor,
+    CloudinaryMediaService cloudinary,
+    CancellationToken cancellationToken) =>
+{
+    var actorId = GetCurrentUserId(principal);
+    if (!await authorization.HasPermissionAsync(
+            db, groupId, actorId, GroupPermissions.RolesManage, cancellationToken))
+        return Results.Forbid();
+    var role = await db.GroupRoles.SingleOrDefaultAsync(
+        item => item.Id == roleId && item.GroupId == groupId, cancellationToken);
+    if (role is null) return Results.NotFound();
+    if (role.IsSystem)
+        return Results.Conflict(ErrorResponse.From(
+            "system_role_immutable", "Default roles cannot be edited."));
+    if (!await CanManageRoleAsync(db, groupId, actorId, role.Position))
+        return Results.Forbid();
+    if (file.Length > 256 * 1024 ||
+        file.ContentType is not ("image/png" or "image/webp"))
+        return Results.BadRequest(ErrorResponse.From(
+            "role_icon_invalid", "Use a transparent PNG or WebP up to 256 KB."));
+    if (!await HasTransparentAlphaAsync(file, cancellationToken))
+        return Results.BadRequest(ErrorResponse.From(
+            "role_icon_alpha_required", "The role icon must have a transparent background."));
+
+    try
+    {
+        await using var optimized = await mediaProcessor.ProcessAsync(
+            file, MediaPurpose.RoleIcon, cancellationToken);
+        var upload = await cloudinary.UploadAsync(
+            optimized, $"tapmood/groups/{groupId:N}/roles/{roleId:N}", false,
+            cancellationToken);
+        role.IconUrl = upload.Url;
+        role.IconPublicId = upload.PublicId;
+        role.IconEmoji = null;
+        await db.SaveChangesAsync(cancellationToken);
+        return Results.Ok(ToRoleDto(role,
+            await db.RolePermissions.Where(item => item.RoleId == role.Id)
+                .ToListAsync(cancellationToken)));
+    }
+    catch (MediaProcessingException error)
+    {
+        return Results.BadRequest(ErrorResponse.From(error.Code, error.Message));
+    }
+}).WithTags("Roles").WithName("UploadRoleIcon").RequireAuthorization();
 
 app.MapPut("/api/groups/{groupId:guid}/members/{memberUserId:guid}/role", async (
     Guid groupId,
@@ -1230,6 +1553,7 @@ app.MapPut("/api/groups/{groupId:guid}/members/{memberUserId:guid}/role", async 
     if (role is null) return Results.BadRequest(ErrorResponse.From("role_not_found", "Role was not found in this group."));
     if (role.IsLeader) return Results.BadRequest(ErrorResponse.From("owner_role_reserved", "The owner role is reserved."));
     var member = await db.GroupMembers.Include(item => item.User).Include(item => item.Role)
+        .Include(item => item.Roles).ThenInclude(link => link.Role)
         .SingleOrDefaultAsync(item => item.GroupId == groupId && item.UserId == memberUserId);
     if (member is null) return Results.NotFound();
     var actorRole = await db.GroupMembers.Where(item => item.GroupId == groupId && item.UserId == actorId)
@@ -1238,12 +1562,89 @@ app.MapPut("/api/groups/{groupId:guid}/members/{memberUserId:guid}/role", async 
         (actorRole is null || member.Role is null ||
          member.Role.Position <= actorRole.Position || role.Position < actorRole.Position))
         return Results.Forbid();
+    db.GroupMemberRoles.RemoveRange(member.Roles);
+    db.GroupMemberRoles.Add(new GroupMemberRole
+    {
+        GroupMemberId = member.Id,
+        RoleId = role.Id,
+        AssignedAt = DateTimeOffset.UtcNow,
+        AssignedByUserId = actorId
+    });
     member.RoleId = role.Id;
     audit.Record(db, actorId, "member.role_assigned", "user",
         memberUserId, groupId, new { roleId = role.Id, role.Name });
     await db.SaveChangesAsync();
     return Results.Ok(member.ToDto(actorId));
 }).WithTags("Roles").WithName("AssignMemberRole").RequireAuthorization();
+
+app.MapPut("/api/groups/{groupId:guid}/members/{memberUserId:guid}/roles", async (
+    Guid groupId,
+    Guid memberUserId,
+    AssignMemberRolesRequest request,
+    ClaimsPrincipal principal,
+    TapMoodDbContext db,
+    GroupAuthorizationService authorization,
+    AuditService audit) =>
+{
+    var actorId = GetCurrentUserId(principal);
+    if (!await authorization.HasPermissionAsync(
+            db, groupId, actorId, GroupPermissions.MembersManage))
+        return Results.Forbid();
+    var group = await db.Groups.FindAsync(groupId);
+    if (group is null) return Results.NotFound();
+    if (group.OwnerUserId == memberUserId)
+        return Results.Conflict(ErrorResponse.From(
+            "owner_role_immutable", "The owner role cannot be reassigned."));
+    var requestedIds = request.RoleIds.Distinct().ToArray();
+    if (requestedIds.Length == 0)
+        return Results.BadRequest(ErrorResponse.From(
+            "role_required", "Assign at least one role."));
+    var requestedRoles = await db.GroupRoles
+        .Where(item => item.GroupId == groupId && requestedIds.Contains(item.Id))
+        .OrderBy(item => item.Position).ToListAsync();
+    if (requestedRoles.Count != requestedIds.Length || requestedRoles.Any(item => item.IsLeader))
+        return Results.BadRequest(ErrorResponse.From(
+            "invalid_roles", "One or more roles cannot be assigned."));
+    var member = await db.GroupMembers
+        .Include(item => item.User)
+        .Include(item => item.Roles).ThenInclude(item => item.Role)
+        .SingleOrDefaultAsync(item => item.GroupId == groupId && item.UserId == memberUserId);
+    if (member is null) return Results.NotFound();
+
+    if (group.OwnerUserId != actorId)
+    {
+        var actorMemberId = await db.GroupMembers
+            .Where(item => item.GroupId == groupId && item.UserId == actorId)
+            .Select(item => item.Id).SingleAsync();
+        var actorTop = await db.GroupRoles
+            .Where(role => role.GroupId == groupId &&
+                db.GroupMemberRoles.Any(link =>
+                    link.GroupMemberId == actorMemberId && link.RoleId == role.Id))
+            .MinAsync(role => (int?)role.Position);
+        var targetTop = member.Roles
+            .Where(item => item.Role is not null)
+            .Select(item => (int?)item.Role!.Position).Min();
+        if (!actorTop.HasValue ||
+            (targetTop.HasValue && targetTop.Value <= actorTop.Value) ||
+            requestedRoles.Any(role => role.Position <= actorTop.Value))
+            return Results.Forbid();
+    }
+
+    db.GroupMemberRoles.RemoveRange(member.Roles);
+    foreach (var role in requestedRoles)
+        db.GroupMemberRoles.Add(new GroupMemberRole
+        {
+            GroupMemberId = member.Id,
+            RoleId = role.Id,
+            AssignedAt = DateTimeOffset.UtcNow,
+            AssignedByUserId = actorId
+        });
+    member.RoleId = requestedRoles[0].Id;
+    audit.Record(db, actorId, "member.roles_assigned", "user", memberUserId,
+        groupId, new { roleIds = requestedIds });
+    await db.SaveChangesAsync();
+    return Results.Ok(member.ToDto(actorId));
+}).WithTags("Roles").WithName("AssignMemberRoles").RequireAuthorization();
 
 app.MapDelete("/api/groups/{groupId:guid}/members/{memberUserId:guid}", async (
     Guid groupId,
@@ -1433,7 +1834,7 @@ app.MapPost("/api/invites/{token}/accept", async (string token, ClaimsPrincipal 
             .Where(role => role.GroupId == invite.GroupId && role.Name == "Member")
             .Select(role => (Guid?)role.Id)
             .FirstOrDefaultAsync();
-        db.GroupMembers.Add(new GroupMember
+        var joinedMember = new GroupMember
         {
             Id = Guid.NewGuid(),
             GroupId = invite.GroupId,
@@ -1443,6 +1844,52 @@ app.MapPost("/api/invites/{token}/accept", async (string token, ClaimsPrincipal 
             Nickname = "",
             Tags = "invited",
             RoleId = memberRoleId
+        };
+        db.GroupMembers.Add(joinedMember);
+        if (memberRoleId.HasValue)
+            db.GroupMemberRoles.Add(new GroupMemberRole
+            {
+                GroupMemberId = joinedMember.Id,
+                RoleId = memberRoleId.Value,
+                AssignedAt = DateTimeOffset.UtcNow,
+                AssignedByUserId = invite.CreatedByUserId
+            });
+
+        var groupConversation = await db.Conversations.SingleOrDefaultAsync(
+            item => item.GroupId == invite.GroupId && item.Type == "group");
+        if (groupConversation is null)
+        {
+            groupConversation = new Conversation
+            {
+                Id = Guid.NewGuid(),
+                GroupId = invite.GroupId,
+                Type = "group",
+                CreatedAt = lockedGroup.CreatedAt
+            };
+            db.Conversations.Add(groupConversation);
+        }
+        db.ConversationParticipants.Add(new ConversationParticipant
+        {
+            ConversationId = groupConversation.Id,
+            UserId = currentUserId,
+            JoinedAt = DateTimeOffset.UtcNow
+        });
+        var joinedDisplayName = await db.Users.Where(item => item.Id == currentUserId)
+            .Select(item => item.DisplayName).SingleAsync();
+        db.ChatMessages.Add(new ChatMessage
+        {
+            Id = Guid.NewGuid(),
+            GroupId = invite.GroupId,
+            ConversationId = groupConversation.Id,
+            UserId = currentUserId,
+            Message = "member.joined",
+            SystemKey = "member.joined",
+            SystemDataJson = JsonSerializer.Serialize(new
+            {
+                userId = currentUserId,
+                displayName = joinedDisplayName
+            }),
+            CreatedAt = DateTimeOffset.UtcNow
         });
     }
 
@@ -1812,7 +2259,7 @@ app.MapGet("/api/groups/{groupId:guid}/members/{memberUserId:guid}/profile", asy
     if (member?.User is null) return Results.NotFound();
     var today = DateOnly.FromDateTime(DateTime.UtcNow); int? age = null;
     if (member.User.DateOfBirth is { } birth) { age = today.Year - birth.Year; if (birth > today.AddYears(-age.Value)) age--; }
-    return Results.Ok(new MemberProfileDto(memberUserId, groupId, member.User.DisplayName, member.Nickname, member.User.AvatarUrl, age, member.User.Pronouns == "private" ? null : member.User.Pronouns, member.User.City, member.User.CountryCode, member.User.Bio, member.Mood, member.StatusText));
+    return Results.Ok(new MemberProfileDto(memberUserId, groupId, member.User.DisplayName, member.Nickname, member.User.AvatarUrl, age, member.User.Pronouns == "private" ? null : member.User.Pronouns, member.User.City, member.User.CountryCode, member.User.Bio, member.Mood, member.StatusText, member.User.AvatarPreset));
 }).WithTags("Users").WithName("GetMemberProfile").RequireAuthorization();
 
 app.MapGet("/api/groups/{groupId:guid}/members/{memberUserId:guid}/checkins", async (Guid groupId, Guid memberUserId, int? offset, int? limit, ClaimsPrincipal principal, TapMoodDbContext db, CloudinaryMediaService cloudinary) =>
@@ -2055,7 +2502,10 @@ app.MapGet("/api/groups/{groupId:guid}/chat/conversations", async (Guid groupId,
     var messages = await db.ChatMessages.Include(item => item.User).Where(item => item.GroupId == groupId).OrderBy(item => item.CreatedAt).ToListAsync();
     var messageIds = messages.Select(item => item.Id).ToList();
     var reads = await db.ChatMessageReads.Where(item => messageIds.Contains(item.MessageId)).ToListAsync();
-    var mediaIds = await db.ChatMedia.Where(item => messageIds.Contains(item.MessageId)).Select(item => item.MessageId).Distinct().ToListAsync();
+    var messageMedia = await db.ChatMedia
+        .Where(item => messageIds.Contains(item.MessageId))
+        .Select(item => new { item.MessageId, item.MediaType })
+        .ToListAsync();
     var result = new List<ConversationSummaryDto>();
 
     ConversationSummaryDto? Build(IEnumerable<ChatMessage> source, Guid? peerId, string title, string? avatar)
@@ -2063,18 +2513,35 @@ app.MapGet("/api/groups/{groupId:guid}/chat/conversations", async (Guid groupId,
         var list = source.Where(item => !item.Message.StartsWith("[theme:")).ToList();
         if (list.Count == 0) return null;
         var last = list[^1];
-        var hasMedia = mediaIds.Contains(last.Id);
+        var lastMediaType = messageMedia.FirstOrDefault(item => item.MessageId == last.Id)?.MediaType;
+        var hasMedia = lastMediaType is not null;
         var mine = last.UserId == userId;
         var unread = list.Count(item => item.UserId != userId && reads.Any(read => read.MessageId == item.Id && read.UserId == userId && read.ReadAt == null));
         var lastRead = mine && reads.Any(read => read.MessageId == last.Id && read.UserId != userId && read.ReadAt != null);
         var readerId = reads.FirstOrDefault(read => read.MessageId == last.Id && read.UserId != userId && read.ReadAt != null)?.UserId;
         var readerAvatar = readerId.HasValue ? members.FirstOrDefault(member => member.UserId == readerId.Value)?.User?.AvatarUrl : null;
-        var preview = last.IsRecalled ? "Tin nhắn đã được thu hồi" : hasMedia ? (mine ? "Bạn đã gửi một ảnh." : $"{last.User?.DisplayName ?? title} đã gửi một ảnh.") : (mine ? $"Bạn: {last.Message}" : last.Message);
-        return new ConversationSummaryDto(groupId, peerId, title, avatar, preview, last.CreatedAt, unread, mine, hasMedia, lastRead, readerAvatar);
+        var mediaLabel = lastMediaType switch
+        {
+            "video" => "video",
+            "gif" => "GIF",
+            "audio" => "tin nhắn thoại",
+            "raw" => "tệp",
+            _ => "ảnh"
+        };
+        var preview = last.IsRecalled
+            ? "Tin nhắn đã được thu hồi"
+            : !string.IsNullOrWhiteSpace(last.Message)
+                ? (mine ? $"Bạn: {last.Message}" : last.Message)
+                : hasMedia
+                    ? (mine ? $"Bạn đã gửi một {mediaLabel}." : $"{last.User?.DisplayName ?? title} đã gửi một {mediaLabel}.")
+                    : string.Empty;
+        return new ConversationSummaryDto(groupId, peerId, title, avatar, preview, last.CreatedAt, unread, mine, hasMedia, lastRead, readerAvatar, lastMediaType, !string.IsNullOrWhiteSpace(last.Message));
     }
 
     var groupSummary = Build(messages.Where(item => item.RecipientUserId == null), null, group.Name, null);
-    if (groupSummary is not null) result.Add(groupSummary);
+    result.Add(groupSummary ?? new ConversationSummaryDto(
+        groupId, null, group.Name, group.AvatarUrl, string.Empty,
+        group.CreatedAt, 0, false, false, false, null));
     foreach (var member in members)
     {
         var summary = Build(messages.Where(item => (item.UserId == userId && item.RecipientUserId == member.UserId) || (item.UserId == member.UserId && item.RecipientUserId == userId)), member.UserId, member.User?.DisplayName ?? member.Nickname, member.User?.AvatarUrl);
@@ -2093,7 +2560,7 @@ app.MapPut("/api/groups/{groupId:guid}/chat/read", async (Guid groupId, MarkChat
     return Results.NoContent();
 }).WithTags("Chat").WithName("MarkChatRead").RequireAuthorization();
 
-app.MapGet("/api/groups/{groupId:guid}/chat/messages", async (Guid groupId, ClaimsPrincipal principal, TapMoodDbContext db, IHubContext<TapMoodRealtimeHub> realtime) =>
+app.MapGet("/api/groups/{groupId:guid}/chat/messages", async (Guid groupId, ClaimsPrincipal principal, TapMoodDbContext db, IHubContext<TapMoodRealtimeHub> realtime, KlipyGifService klipy, CancellationToken cancellationToken) =>
 {
     if (!await db.Groups.AnyAsync(group => group.Id == groupId)) return Results.NotFound(ErrorResponse.From("group_not_found", "Group was not found."));
     var currentUserId = GetCurrentUserId(principal);
@@ -2105,7 +2572,7 @@ app.MapGet("/api/groups/{groupId:guid}/chat/messages", async (Guid groupId, Clai
         .ToListAsync();
 
     await MarkMessagesRead(db, messages.Select(message => message.Id), currentUserId, groupId, realtime);
-    return Results.Ok(await BuildChatDtos(db, messages, currentUserId));
+    return Results.Ok(await BuildChatDtos(db, messages, currentUserId, klipy, cancellationToken));
 })
     .WithTags("Chat")
     .WithName("GetChatMessages")
@@ -2116,7 +2583,9 @@ app.MapGet("/api/groups/{groupId:guid}/chat/search", async (
     string q,
     Guid? peerUserId,
     ClaimsPrincipal principal,
-    TapMoodDbContext db) =>
+    TapMoodDbContext db,
+    KlipyGifService klipy,
+    CancellationToken cancellationToken) =>
 {
     var currentUserId = GetCurrentUserId(principal);
     if (!await IsGroupMember(db, groupId, currentUserId)) return Results.Forbid();
@@ -2147,7 +2616,7 @@ app.MapGet("/api/groups/{groupId:guid}/chat/search", async (
         .OrderByDescending(message => message.CreatedAt)
         .Take(50)
         .ToListAsync();
-    return Results.Ok(await BuildChatDtos(db, messages, currentUserId));
+    return Results.Ok(await BuildChatDtos(db, messages, currentUserId, klipy, cancellationToken));
 })
     .WithTags("Chat")
     .WithName("SearchChatMessages")
@@ -2196,7 +2665,8 @@ app.MapPut("/api/groups/{groupId:guid}/chat/theme", async (Guid groupId, UpdateC
     theme.UpdatedByUserId = userId;
     theme.UpdatedAt = now;
     var updater = await db.Users.Where(item => item.Id == userId).Select(item => item.DisplayName).FirstAsync();
-    var systemMessage = new ChatMessage { Id = Guid.NewGuid(), GroupId = groupId, UserId = userId, RecipientUserId = request.PeerUserId, Message = $"[theme:{request.ThemeKey}]{updater} đã đổi chủ đề cuộc trò chuyện", CreatedAt = now };
+    var conversation = await GetOrCreateConversation(db, groupId, userId, request.PeerUserId, now);
+    var systemMessage = new ChatMessage { Id = Guid.NewGuid(), GroupId = groupId, ConversationId = conversation.Id, UserId = userId, RecipientUserId = request.PeerUserId, Message = $"[theme:{request.ThemeKey}]{updater} đã đổi chủ đề cuộc trò chuyện", CreatedAt = now };
     db.ChatMessages.Add(systemMessage);
     await db.SaveChangesAsync();
     var dto = new ChatThemeDto(groupId, userA, userB, request.ThemeKey, theme.QuickEmoji, userId, updater, now);
@@ -2234,7 +2704,8 @@ app.MapPost("/api/groups/{groupId:guid}/chat/messages", async (
             db, groupId, currentUserId, GroupPermissions.AiInvoke, cancellationToken))
         return Results.Forbid();
 
-    var message = new ChatMessage { Id = Guid.NewGuid(), GroupId = groupId, UserId = currentUserId, Message = request.Message.Trim(), ReplyToMessageId = request.ReplyToMessageId, CreatedAt = DateTimeOffset.UtcNow };
+    var conversation = await GetOrCreateConversation(db, groupId, currentUserId, null);
+    var message = new ChatMessage { Id = Guid.NewGuid(), GroupId = groupId, ConversationId = conversation.Id, UserId = currentUserId, Message = request.Message.Trim(), ReplyToMessageId = request.ReplyToMessageId, CreatedAt = DateTimeOffset.UtcNow };
     db.ChatMessages.Add(message);
     AddChatMentions(db, message.Id, request.Mentions);
     var recipientIds = await db.GroupMembers
@@ -2284,7 +2755,7 @@ app.MapPost("/api/groups/{groupId:guid}/chat/messages", async (
     .WithName("SendChatMessage")
     .RequireAuthorization();
 
-app.MapGet("/api/groups/{groupId:guid}/chat/private/{peerUserId:guid}/messages", async (Guid groupId, Guid peerUserId, ClaimsPrincipal principal, TapMoodDbContext db, IHubContext<TapMoodRealtimeHub> realtime) =>
+app.MapGet("/api/groups/{groupId:guid}/chat/private/{peerUserId:guid}/messages", async (Guid groupId, Guid peerUserId, ClaimsPrincipal principal, TapMoodDbContext db, IHubContext<TapMoodRealtimeHub> realtime, KlipyGifService klipy, CancellationToken cancellationToken) =>
 {
     if (!await db.Groups.AnyAsync(group => group.Id == groupId)) return Results.NotFound(ErrorResponse.From("group_not_found", "Group was not found."));
     var currentUserId = GetCurrentUserId(principal);
@@ -2299,7 +2770,7 @@ app.MapGet("/api/groups/{groupId:guid}/chat/private/{peerUserId:guid}/messages",
         .ToListAsync();
 
     await MarkMessagesRead(db, messages.Select(message => message.Id), currentUserId, groupId, realtime);
-    return Results.Ok(await BuildChatDtos(db, messages, currentUserId));
+    return Results.Ok(await BuildChatDtos(db, messages, currentUserId, klipy, cancellationToken));
 })
     .WithTags("Chat")
     .WithName("GetPrivateChatMessages")
@@ -2327,10 +2798,12 @@ app.MapPost("/api/groups/{groupId:guid}/chat/private/{peerUserId:guid}/messages"
                 "A vlog reply must be sent privately to the vlog owner."));
     }
 
+    var conversation = await GetOrCreateConversation(db, groupId, currentUserId, peerUserId);
     var message = new ChatMessage
     {
         Id = Guid.NewGuid(),
         GroupId = groupId,
+        ConversationId = conversation.Id,
         UserId = currentUserId,
         RecipientUserId = peerUserId,
         Message = request.Message.Trim(),
@@ -2427,6 +2900,12 @@ app.MapPost("/api/groups/{groupId:guid}/chat/media/jobs", async (Guid groupId, H
     var form = await request.ReadFormAsync(cancellationToken);
     if (form.Files.Count is < 1 or > 10)
         return Results.BadRequest(ErrorResponse.From("media_count", "Choose between 1 and 10 videos."));
+    var videoCount = form.Files.Count(file =>
+        ChatMediaPolicy.IsVideoContentType(file.ContentType));
+    if (videoCount > 0 && (videoCount != 1 || form.Files.Count != 1))
+        return Results.BadRequest(ErrorResponse.From(
+            "video_single_attachment",
+            "Mỗi tin nhắn chỉ được gửi một video và không kèm tệp khác."));
     Guid? recipientId = Guid.TryParse(form["recipientUserId"], out var parsedRecipient) ? parsedRecipient : null;
     if (recipientId is not null &&
         (!await IsGroupMember(db, groupId, recipientId.Value) || recipientId == userId))
@@ -2447,8 +2926,11 @@ app.MapPost("/api/groups/{groupId:guid}/chat/media/jobs", async (Guid groupId, H
     if (form.Files.Any(file =>
         file.Length <= 0 ||
         !jobTypes.Contains(file.ContentType, StringComparer.OrdinalIgnoreCase) ||
-        file.Length > (file.ContentType.StartsWith("video/") || file.ContentType == "image/gif"
-            ? 50L : file.ContentType.StartsWith("image/") ? 15L : 25L) * 1024 * 1024))
+        file.Length > (ChatMediaPolicy.IsVideoContentType(file.ContentType)
+            ? ChatMediaPolicy.MaxVideoBytes
+            : file.ContentType == "image/gif"
+                ? ChatMediaPolicy.MaxGifBytes
+                : (file.ContentType.StartsWith("image/") ? 15L : 25L) * 1024 * 1024)))
         return Results.BadRequest(ErrorResponse.From("media_invalid", "Media không đúng định dạng hoặc vượt giới hạn dung lượng."));
     var inputs = new List<QueuedMediaFile>();
     try
@@ -2505,6 +2987,91 @@ app.MapDelete("/api/chat/media/jobs/{jobId:guid}", async (Guid jobId, ClaimsPrin
         : Results.Conflict();
 }).WithTags("Chat").WithName("CancelChatMediaJob").RequireAuthorization();
 
+app.MapPost("/api/groups/{groupId:guid}/chat/gifs", async (
+    Guid groupId,
+    SendChatGifRequest request,
+    ClaimsPrincipal principal,
+    TapMoodDbContext db,
+    IHubContext<TapMoodRealtimeHub> realtime,
+    CancellationToken cancellationToken) =>
+{
+    var validation = Validate(request);
+    if (validation is not null) return validation;
+    var userId = GetCurrentUserId(principal);
+    if (!await IsGroupMember(db, groupId, userId)) return Results.Forbid();
+    if (request.RecipientUserId.HasValue &&
+        (request.RecipientUserId == userId ||
+         !await IsGroupMember(db, groupId, request.RecipientUserId.Value) ||
+         await IsBlockedEitherWay(db, userId, request.RecipientUserId.Value)))
+        return Results.Forbid();
+
+    static bool IsKlipyMediaUrl(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps &&
+        (uri.Host.Equals("klipy.com", StringComparison.OrdinalIgnoreCase) ||
+         uri.Host.EndsWith(".klipy.com", StringComparison.OrdinalIgnoreCase));
+
+    if (!IsKlipyMediaUrl(request.Url) || !IsKlipyMediaUrl(request.PreviewUrl))
+        return Results.BadRequest(ErrorResponse.From("gif_url_invalid", "GIF must use a KLIPY media URL."));
+
+    var conversation = await GetOrCreateConversation(db, groupId, userId, request.RecipientUserId);
+    var message = new ChatMessage
+    {
+        Id = Guid.NewGuid(),
+        GroupId = groupId,
+        ConversationId = conversation.Id,
+        UserId = userId,
+        RecipientUserId = request.RecipientUserId,
+        Message = string.Empty,
+        ReplyToMessageId = request.ReplyToMessageId,
+        CreatedAt = DateTimeOffset.UtcNow
+    };
+    db.ChatMessages.Add(message);
+    db.ChatMedia.Add(new ChatMedia
+    {
+        Id = Guid.NewGuid(),
+        MessageId = message.Id,
+        Url = request.Url.Trim(),
+        PreviewUrl = request.PreviewUrl.Trim(),
+        PublicId = string.Empty,
+        MediaType = "gif",
+        FileName = $"klipy-{request.ProviderMediaId.Trim()}.gif",
+        SizeBytes = 0,
+        Status = "ready",
+        Width = request.Width,
+        Height = request.Height,
+        Provider = "klipy",
+        ProviderMediaId = request.ProviderMediaId.Trim(),
+        ProviderMetadataRefreshedAt = DateTimeOffset.UtcNow
+    });
+    var recipients = request.RecipientUserId is { } recipientId
+        ? new List<Guid> { recipientId }
+        : await db.GroupMembers
+            .Where(member => member.GroupId == groupId && member.UserId != userId)
+            .Select(member => member.UserId)
+            .ToListAsync(cancellationToken);
+    AddMessageReads(db, message, recipients);
+    await AddMessageNotifications(
+        db, message, recipients,
+        request.RecipientUserId is null ? "GIF mới trong nhóm" : "GIF mới",
+        "Đã gửi một GIF");
+    await db.SaveChangesAsync(cancellationToken);
+    await db.Entry(message).Reference(item => item.User).LoadAsync(cancellationToken);
+    var dto = (await BuildChatDtos(db, [message], userId))[0];
+    if (request.RecipientUserId is null)
+        await realtime.Clients.Group(TapMoodRealtimeHub.GroupRoom(groupId))
+            .SendAsync("chat.message.created", dto with { Status = "received" }, cancellationToken);
+    else
+    {
+        await realtime.Clients.Group(TapMoodRealtimeHub.UserGroup(request.RecipientUserId.Value))
+            .SendAsync("chat.message.created", dto with { Status = "received" }, cancellationToken);
+        await realtime.Clients.Group(TapMoodRealtimeHub.UserGroup(userId))
+            .SendAsync("chat.message.created", dto, cancellationToken);
+    }
+    await SendUnreadCounts(realtime, db, recipients);
+    return Results.Created($"/api/chat/messages/{message.Id}", dto);
+}).WithTags("Chat").WithName("SendChatGif").RequireAuthorization();
+
 app.MapPost("/api/groups/{groupId:guid}/chat/media", async (Guid groupId, HttpRequest request, ClaimsPrincipal principal, TapMoodDbContext db, CloudinaryMediaService cloudinary, MediaProcessingService mediaProcessor, IHubContext<TapMoodRealtimeHub> realtime, CancellationToken cancellationToken) =>
 {
     var userId = GetCurrentUserId(principal);
@@ -2512,6 +3079,12 @@ app.MapPost("/api/groups/{groupId:guid}/chat/media", async (Guid groupId, HttpRe
     if (!request.HasFormContentType) return Results.BadRequest(ErrorResponse.From("form_required", "Use multipart form data."));
     var form = await request.ReadFormAsync(cancellationToken);
     if (form.Files.Count is < 1 or > 10) return Results.BadRequest(ErrorResponse.From("media_count", "Choose between 1 and 10 files."));
+    var videoCount = form.Files.Count(file =>
+        ChatMediaPolicy.IsVideoContentType(file.ContentType));
+    if (videoCount > 0 && (videoCount != 1 || form.Files.Count != 1))
+        return Results.BadRequest(ErrorResponse.From(
+            "video_single_attachment",
+            "Mỗi tin nhắn chỉ được gửi một video và không kèm tệp khác."));
     Guid? recipientId = Guid.TryParse(form["recipientUserId"], out var parsedRecipient) ? parsedRecipient : null;
     if (recipientId is not null && (!await IsGroupMember(db, groupId, recipientId.Value) || recipientId == userId)) return Results.Forbid();
     if (recipientId.HasValue && await IsBlockedEitherWay(db, userId, recipientId.Value))
@@ -2546,7 +3119,8 @@ app.MapPost("/api/groups/{groupId:guid}/chat/media", async (Guid groupId, HttpRe
     }
     var text = form["message"].ToString().Trim();
     if (text.Length > 1000) return Results.BadRequest(ErrorResponse.From("message_length", "Message can be at most 1000 characters."));
-    var message = new ChatMessage { Id = Guid.NewGuid(), GroupId = groupId, UserId = userId, RecipientUserId = recipientId, Message = text, ReplyToMessageId = Guid.TryParse(form["replyToMessageId"], out var replyId) ? replyId : null, CreatedAt = DateTimeOffset.UtcNow };
+    var conversation = await GetOrCreateConversation(db, groupId, userId, recipientId);
+    var message = new ChatMessage { Id = Guid.NewGuid(), GroupId = groupId, ConversationId = conversation.Id, UserId = userId, RecipientUserId = recipientId, Message = text, ReplyToMessageId = Guid.TryParse(form["replyToMessageId"], out var replyId) ? replyId : null, CreatedAt = DateTimeOffset.UtcNow };
     db.ChatMessages.Add(message);
     foreach (var item in uploads) db.ChatMedia.Add(new ChatMedia
     {
@@ -2555,6 +3129,9 @@ app.MapPost("/api/groups/{groupId:guid}/chat/media", async (Guid groupId, HttpRe
         Url = item.Upload.Url,
         PublicId = item.Upload.PublicId,
         MediaType = item.Upload.ResourceType,
+        PreviewUrl = item.Upload.ResourceType == "video"
+            ? cloudinary.CreateVideoThumbnailUrl(item.Upload.PublicId)
+            : null,
         FileName = item.File.FileName,
         SizeBytes = item.Upload.SizeBytes,
         Status = item.Upload.Status,
@@ -2606,6 +3183,11 @@ app.MapPut("/api/groups/{groupId:guid}/settings", async (Guid groupId, UpdateSet
         if (slots.Count > 12 || slots.Any(item => !TimeOnly.TryParseExact(item, "HH:mm", out _)))
             return Results.BadRequest(ErrorResponse.From("invalid_checkin_slots",
                 "Provide 1-12 unique check-in slots using HH:mm."));
+        var parsedSlots = slots.Select(item => TimeOnly.ParseExact(item, "HH:mm")).ToList();
+        var anchor = parsedSlots.Min();
+        if (parsedSlots.Any(slot => (slot.Hour * 60 + slot.Minute - (anchor.Hour * 60 + anchor.Minute)) % request.CheckInIntervalMinutes != 0))
+            return Results.BadRequest(ErrorResponse.From("checkin_slots_do_not_match_cycle",
+                "Check-in slots must follow the selected cycle from the earliest slot without crossing midnight."));
         settings.CheckInSlotTimes = string.Join(',', slots);
     }
     await db.SaveChangesAsync();
@@ -2645,10 +3227,95 @@ static Task<bool> IsGroupMember(TapMoodDbContext db, Guid groupId, Guid userId)
     return db.GroupMembers.AnyAsync(member => member.GroupId == groupId && member.UserId == userId);
 }
 
+static async Task<Conversation> GetOrCreateConversation(
+    TapMoodDbContext db,
+    Guid groupId,
+    Guid currentUserId,
+    Guid? peerUserId,
+    DateTimeOffset? createdAt = null)
+{
+    var type = peerUserId.HasValue ? "private" : "group";
+    var directKey = peerUserId.HasValue
+        ? string.Join(':', new[] { currentUserId, peerUserId.Value }.Order())
+        : null;
+    var conversation = await db.Conversations.SingleOrDefaultAsync(item =>
+        item.GroupId == groupId &&
+        item.Type == type &&
+        item.DirectKey == directKey);
+    if (conversation is not null) return conversation;
+
+    conversation = new Conversation
+    {
+        Id = Guid.NewGuid(),
+        GroupId = groupId,
+        Type = type,
+        DirectKey = directKey,
+        CreatedAt = createdAt ?? DateTimeOffset.UtcNow
+    };
+    db.Conversations.Add(conversation);
+    var participantIds = peerUserId.HasValue
+        ? new[] { currentUserId, peerUserId.Value }
+        : await db.GroupMembers.Where(item => item.GroupId == groupId)
+            .Select(item => item.UserId).ToArrayAsync();
+    foreach (var participantId in participantIds.Distinct())
+        db.ConversationParticipants.Add(new ConversationParticipant
+        {
+            ConversationId = conversation.Id,
+            UserId = participantId,
+            JoinedAt = conversation.CreatedAt
+        });
+    return conversation;
+}
+
 static Task<bool> IsBlockedEitherWay(TapMoodDbContext db, Guid userA, Guid userB) =>
     db.UserBlocks.AnyAsync(item =>
         (item.BlockerUserId == userA && item.BlockedUserId == userB) ||
         (item.BlockerUserId == userB && item.BlockedUserId == userA));
+
+static async Task<bool> HasTransparentAlphaAsync(
+    IFormFile file,
+    CancellationToken cancellationToken)
+{
+    await using var stream = file.OpenReadStream();
+    using var buffer = new MemoryStream();
+    await stream.CopyToAsync(buffer, cancellationToken);
+    var bytes = buffer.ToArray();
+    if (file.ContentType == "image/png")
+    {
+        if (bytes.Length < 26) return false;
+        var colorType = bytes[25];
+        if (colorType is 4 or 6) return true;
+        return System.Text.Encoding.ASCII.GetString(bytes).Contains("tRNS");
+    }
+    if (file.ContentType == "image/webp")
+    {
+        if (bytes.Length < 16) return false;
+        var text = System.Text.Encoding.ASCII.GetString(bytes);
+        if (text.Contains("ALPH")) return true;
+        return text.Contains("VP8X") && bytes.Length > 20 && (bytes[20] & 0x10) != 0;
+    }
+    return false;
+}
+
+static async Task<bool> CanManageRoleAsync(
+    TapMoodDbContext db,
+    Guid groupId,
+    Guid userId,
+    int targetPosition)
+{
+    var group = await db.Groups.AsNoTracking().SingleOrDefaultAsync(item =>
+        item.Id == groupId);
+    if (group?.OwnerUserId == userId) return true;
+    var memberId = await db.GroupMembers
+        .Where(item => item.GroupId == groupId && item.UserId == userId)
+        .Select(item => (Guid?)item.Id).SingleOrDefaultAsync();
+    if (!memberId.HasValue) return false;
+    var actorTop = await db.GroupRoles
+        .Where(role => db.GroupMemberRoles.Any(link =>
+            link.GroupMemberId == memberId.Value && link.RoleId == role.Id))
+        .MinAsync(role => (int?)role.Position);
+    return actorTop.HasValue && targetPosition > actorTop.Value;
+}
 
 static Task<bool> IsGroupLeader(TapMoodDbContext db, Guid groupId, Guid userId)
 {
@@ -2672,7 +3339,9 @@ static GroupRoleDto ToRoleDto(GroupRole role, IEnumerable<RolePermission> permis
             .Where(item => item.RoleId == role.Id)
             .Select(item => $"{item.Resource}:{item.Action}")
             .OrderBy(item => item)
-            .ToArray());
+            .ToArray(),
+        role.IconEmoji,
+        role.IconUrl);
 
 static ContentReportDto ToReportDto(ContentReport report) =>
     new(
@@ -2761,10 +3430,17 @@ static async Task MarkMessagesRead(TapMoodDbContext db, IEnumerable<Guid> messag
     }
 }
 
-static async Task<List<ChatMessageDto>> BuildChatDtos(TapMoodDbContext db, List<ChatMessage> messages, Guid currentUserId)
+static async Task<List<ChatMessageDto>> BuildChatDtos(
+    TapMoodDbContext db,
+    List<ChatMessage> messages,
+    Guid currentUserId,
+    KlipyGifService? klipy = null,
+    CancellationToken cancellationToken = default)
 {
     var ids = messages.Select(item => item.Id).ToArray();
-    var media = await db.ChatMedia.Where(item => ids.Contains(item.MessageId)).ToListAsync();
+    var media = await db.ChatMedia.Where(item => ids.Contains(item.MessageId)).ToListAsync(cancellationToken);
+    if (klipy is not null)
+        await klipy.RefreshExpiredAsync(db, media, cancellationToken);
     var reactions = await db.ChatReactions.Where(item => ids.Contains(item.MessageId)).ToListAsync();
     var pins = await db.ChatMessagePins.Where(item => ids.Contains(item.MessageId)).ToListAsync();
     var reads = await db.ChatMessageReads.Include(item => item.User)
@@ -2782,7 +3458,8 @@ static async Task<List<ChatMessageDto>> BuildChatDtos(TapMoodDbContext db, List<
         message.CreatedAt, message.ReplyToMessageId, message.IsRecalled,
         media.Where(item => item.MessageId == message.Id).Select(item => new ChatMediaDto(
             item.Id, item.Url, item.MediaType, item.FileName, item.SizeBytes,
-            item.Status, item.Width, item.Height, item.DurationMs)).ToList(),
+            item.Status, item.Width, item.Height, item.DurationMs,
+            item.PreviewUrl, item.Provider, item.ProviderMediaId)).ToList(),
         reactions.Where(item => item.MessageId == message.Id).GroupBy(item => item.Emoji)
             .Select(group => new ChatReactionDto(group.Key, group.Count(), group.Any(item => item.UserId == currentUserId))).ToList(),
         pins.Any(item => item.MessageId == message.Id), pins.Any(item => item.MessageId == message.Id && item.UserId == currentUserId),
@@ -2801,7 +3478,9 @@ static async Task<List<ChatMessageDto>> BuildChatDtos(TapMoodDbContext db, List<
                 item.DeletedAt == null ? item.Note ?? string.Empty : string.Empty,
                 item.DeletedAt == null ? item.VideoUrl : string.Empty,
                 item.CreatedAt, item.DeletedAt == null))
-            .FirstOrDefault()
+            .FirstOrDefault(),
+        message.SystemKey,
+        message.SystemDataJson
     )).ToList();
 }
 
@@ -3088,7 +3767,7 @@ static async Task<VlogMapDto> BuildVlogMap(
         ParseCheckInSlots(settings.CheckInSlotTimes));
 }
 
-static async Task<MoodSyncDto> BuildMoodSync(TapMoodDbContext db, Guid groupId, AppSettings settings, GeminiMoodAssistantService moodAssistant, bool generated = false)
+static async Task<MoodSyncDto> BuildMoodSync(TapMoodDbContext db, Guid groupId, AppSettings settings, GeminiMoodAssistantService moodAssistant, bool generated = false, bool includeAi = true)
 {
     var (today, tomorrow) = TodayRange();
     var checkIns = await db.CheckIns
@@ -3099,7 +3778,7 @@ static async Task<MoodSyncDto> BuildMoodSync(TapMoodDbContext db, Guid groupId, 
     var fallbackSummary = checkIns.Count == 0
         ? "Nhóm chưa có check-in mới. MoodSync sẽ cập nhật khi có dữ liệu."
         : $"Nhóm đang có {checkIns.Count} check-in hôm nay, mood nổi bật: {string.Join(", ", moods)}.";
-    var aiSummary = await moodAssistant.CreateInsightAsync(checkIns);
+    var aiSummary = includeAi ? await moodAssistant.CreateInsightAsync(checkIns) : null;
 
     return new MoodSyncDto(
         groupId,

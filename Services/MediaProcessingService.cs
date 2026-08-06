@@ -7,6 +7,7 @@ namespace TapMood.Api.Services;
 public enum MediaPurpose
 {
     Avatar,
+    RoleIcon,
     ChatImage,
     ChatVideo,
     ChatAudio,
@@ -123,9 +124,12 @@ public sealed class MediaProcessingService(IConfiguration configuration, ILogger
         if (file.Length <= 0) throw new MediaProcessingException("media_empty", "File media trống.");
         var maxBytes = purpose switch
         {
+            MediaPurpose.RoleIcon => 256L * 1024,
             MediaPurpose.Avatar => 10L * 1024 * 1024,
             MediaPurpose.ChatImage => 15L * 1024 * 1024,
-            MediaPurpose.ChatVideo => 50L * 1024 * 1024,
+            MediaPurpose.ChatVideo when ChatMediaPolicy.IsVideoContentType(file.ContentType) =>
+                ChatMediaPolicy.MaxVideoBytes,
+            MediaPurpose.ChatVideo => ChatMediaPolicy.MaxGifBytes,
             MediaPurpose.ChatAudio => 25L * 1024 * 1024,
             MediaPurpose.ChatDocument => 25L * 1024 * 1024,
             MediaPurpose.CheckInVideo => 50L * 1024 * 1024,
@@ -136,6 +140,7 @@ public sealed class MediaProcessingService(IConfiguration configuration, ILogger
 
         var allowed = purpose switch
         {
+            MediaPurpose.RoleIcon => new[] { "image/png", "image/webp" },
             MediaPurpose.Avatar => new[] { "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif" },
             MediaPurpose.ChatImage => new[] { "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/gif" },
             MediaPurpose.ChatVideo => new[] { "video/mp4", "video/quicktime", "video/webm", "image/gif" },
@@ -160,8 +165,8 @@ public sealed class MediaProcessingService(IConfiguration configuration, ILogger
     {
         if (purpose == MediaPurpose.ChatAudio && (info.DurationMs is null || info.DurationMs > 300_000))
             throw new MediaProcessingException("audio_duration", "Voice message dài tối đa 5 phút.");
-        if (purpose == MediaPurpose.ChatVideo && info.DurationMs is > 30_500)
-            throw new MediaProcessingException("video_duration", "Video chat dài tối đa 30 giây.");
+        if (purpose == MediaPurpose.ChatVideo && info.DurationMs is > ChatMediaPolicy.MaxVideoDurationMs)
+            throw new MediaProcessingException("video_duration", "Video chat dài tối đa 5 phút.");
         if (purpose == MediaPurpose.CheckInVideo)
         {
             if (info.DurationMs is null || info.DurationMs < 2_800)
@@ -192,9 +197,12 @@ public sealed class MediaProcessingService(IConfiguration configuration, ILogger
         }
         else if (!video)
         {
-            var filter = purpose == MediaPurpose.Avatar
-                ? "scale=1024:1024:force_original_aspect_ratio=increase,crop=1024:1024,setsar=1"
-                : "scale=1920:1920:force_original_aspect_ratio=decrease:force_divisible_by=2";
+            var filter = purpose switch
+            {
+                MediaPurpose.RoleIcon => "scale=128:128:force_original_aspect_ratio=decrease,format=rgba,pad=128:128:(ow-iw)/2:(oh-ih)/2:color=0x00000000",
+                MediaPurpose.Avatar => "scale=1024:1024:force_original_aspect_ratio=increase,crop=1024:1024,setsar=1",
+                _ => "scale=1920:1920:force_original_aspect_ratio=decrease:force_divisible_by=2"
+            };
             args.AddRange(["-vf", filter, "-frames:v", "1", "-c:v", "libwebp",
                 "-quality", purpose == MediaPurpose.Avatar ? "82" : "80", "-map_metadata", "-1"]);
         }
@@ -204,9 +212,9 @@ public sealed class MediaProcessingService(IConfiguration configuration, ILogger
             var filter = checkIn
                 ? "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=30,setsar=1"
                 : "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=30,setsar=1";
-            args.AddRange(["-vf", filter, "-c:v", "libx264", "-preset", "medium",
-                "-pix_fmt", "yuv420p", "-b:v", checkIn ? "1200k" : "1500k",
-                "-maxrate", checkIn ? "1400k" : "1800k", "-bufsize", "3000k",
+            args.AddRange(["-vf", filter, "-c:v", "libx264", "-preset", checkIn ? "medium" : "fast",
+                "-pix_fmt", "yuv420p", "-b:v", checkIn ? "1200k" : "1100k",
+                "-maxrate", checkIn ? "1400k" : "1300k", "-bufsize", checkIn ? "3000k" : "2200k",
                 "-movflags", "+faststart", "-map_metadata", "-1"]);
             if (checkIn || purpose == MediaPurpose.ChatVideo)
                 args.AddRange(checkIn ? ["-an"] : ["-c:a", "aac", "-b:a", "96k"]);

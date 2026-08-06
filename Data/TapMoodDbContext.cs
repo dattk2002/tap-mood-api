@@ -13,6 +13,7 @@ public sealed class TapMoodDbContext(DbContextOptions<TapMoodDbContext> options)
     public DbSet<User> Users => Set<User>();
     public DbSet<Group> Groups => Set<Group>();
     public DbSet<GroupMember> GroupMembers => Set<GroupMember>();
+    public DbSet<GroupMemberRole> GroupMemberRoles => Set<GroupMemberRole>();
     public DbSet<CheckIn> CheckIns => Set<CheckIn>();
     public DbSet<CheckInShare> CheckInShares => Set<CheckInShare>();
     public DbSet<CheckInShareReaction> CheckInShareReactions => Set<CheckInShareReaction>();
@@ -22,6 +23,8 @@ public sealed class TapMoodDbContext(DbContextOptions<TapMoodDbContext> options)
     public DbSet<DevicePushToken> DevicePushTokens => Set<DevicePushToken>();
     public DbSet<NotificationPreference> NotificationPreferences => Set<NotificationPreference>();
     public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
+    public DbSet<Conversation> Conversations => Set<Conversation>();
+    public DbSet<ConversationParticipant> ConversationParticipants => Set<ConversationParticipant>();
     public DbSet<ChatMention> ChatMentions => Set<ChatMention>();
     public DbSet<ChatMessageRead> ChatMessageReads => Set<ChatMessageRead>();
     public DbSet<ChatMedia> ChatMedia => Set<ChatMedia>();
@@ -44,6 +47,7 @@ public sealed class TapMoodDbContext(DbContextOptions<TapMoodDbContext> options)
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<ChatMediaJobEntity> ChatMediaJobs => Set<ChatMediaJobEntity>();
     public DbSet<ChatMediaJobFileEntity> ChatMediaJobFiles => Set<ChatMediaJobFileEntity>();
+    public DbSet<ChatVideoUploadSession> ChatVideoUploadSessions => Set<ChatVideoUploadSession>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -57,6 +61,8 @@ public sealed class TapMoodDbContext(DbContextOptions<TapMoodDbContext> options)
             entity.Property(user => user.Email).HasMaxLength(120).IsRequired();
             entity.Property(user => user.Initial).HasMaxLength(4).IsRequired();
             entity.Property(user => user.AvatarUrl).HasMaxLength(400);
+            entity.Property(user => user.StatusNote).HasMaxLength(100);
+            entity.Property(user => user.ActivityStatus).HasMaxLength(24).IsRequired().HasDefaultValue("online");
             entity.Property(user => user.AvatarPublicId).HasMaxLength(300);
             entity.Property(user => user.PasswordHash).HasMaxLength(400).IsRequired();
             entity.Property(user => user.AuthProvider).HasMaxLength(40).IsRequired();
@@ -141,6 +147,18 @@ public sealed class TapMoodDbContext(DbContextOptions<TapMoodDbContext> options)
             entity.HasOne(item => item.Job).WithMany(item => item.Files)
                 .HasForeignKey(item => item.JobId).OnDelete(DeleteBehavior.Cascade);
         });
+        modelBuilder.Entity<ChatVideoUploadSession>(entity =>
+        {
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Message).HasMaxLength(1000).IsRequired();
+            entity.Property(item => item.FileName).HasMaxLength(240).IsRequired();
+            entity.Property(item => item.ContentType).HasMaxLength(100).IsRequired();
+            entity.Property(item => item.Fingerprint).HasMaxLength(128).IsRequired();
+            entity.Property(item => item.Path).HasMaxLength(500).IsRequired();
+            entity.Property(item => item.Status).HasMaxLength(24).IsRequired();
+            entity.HasIndex(item => new { item.UserId, item.Status, item.ExpiresAt });
+            entity.HasIndex(item => item.JobId);
+        });
         modelBuilder.Entity<DevicePushToken>(entity =>
         {
             entity.HasKey(item => item.Id);
@@ -191,12 +209,25 @@ public sealed class TapMoodDbContext(DbContextOptions<TapMoodDbContext> options)
             entity.HasIndex(member => new { member.GroupId, member.UserId }).IsUnique();
         });
 
+        modelBuilder.Entity<GroupMemberRole>(entity =>
+        {
+            entity.HasKey(item => new { item.GroupMemberId, item.RoleId });
+            entity.HasOne(item => item.GroupMember).WithMany(item => item.Roles)
+                .HasForeignKey(item => item.GroupMemberId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(item => item.Role).WithMany(item => item.Members)
+                .HasForeignKey(item => item.RoleId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(item => item.RoleId);
+        });
+
         modelBuilder.Entity<GroupRole>(entity =>
         {
             entity.HasKey(role => role.Id);
             entity.Property(role => role.Name).HasMaxLength(80).IsRequired();
             entity.Property(role => role.Color).HasMaxLength(16).IsRequired();
             entity.Property(role => role.Position).HasDefaultValue(0);
+            entity.Property(role => role.IconEmoji).HasMaxLength(16);
+            entity.Property(role => role.IconUrl).HasMaxLength(500);
+            entity.Property(role => role.IconPublicId).HasMaxLength(300);
             entity.HasOne(role => role.Group).WithMany().HasForeignKey(role => role.GroupId);
             entity.HasIndex(role => new { role.GroupId, role.Name }).IsUnique();
         });
@@ -270,12 +301,35 @@ public sealed class TapMoodDbContext(DbContextOptions<TapMoodDbContext> options)
             entity.Property(message => message.Message).HasMaxLength(1000).IsRequired();
             entity.Property(message => message.AiModel).HasMaxLength(80);
             entity.Property(message => message.AiRequestId).HasMaxLength(80);
+            entity.Property(message => message.SystemKey).HasMaxLength(80);
+            entity.Property(message => message.SystemDataJson).HasMaxLength(2000);
             entity.HasOne(message => message.User).WithMany().HasForeignKey(message => message.UserId);
             entity.HasOne(message => message.RecipientUser).WithMany().HasForeignKey(message => message.RecipientUserId);
-              entity.HasOne<Group>().WithMany().HasForeignKey(message => message.GroupId);
-              entity.HasOne<CheckIn>().WithMany().HasForeignKey(message => message.ReferencedCheckInId)
-                  .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<Group>().WithMany().HasForeignKey(message => message.GroupId);
+            entity.HasOne(message => message.Conversation).WithMany()
+                .HasForeignKey(message => message.ConversationId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<CheckIn>().WithMany().HasForeignKey(message => message.ReferencedCheckInId)
+                .OnDelete(DeleteBehavior.SetNull);
             entity.HasIndex(message => new { message.GroupId, message.UserId, message.RecipientUserId });
+            entity.HasIndex(message => new { message.ConversationId, message.CreatedAt });
+        });
+        modelBuilder.Entity<Conversation>(entity =>
+        {
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Type).HasMaxLength(16).IsRequired();
+            entity.Property(item => item.DirectKey).HasMaxLength(80);
+            entity.HasOne(item => item.Group).WithMany().HasForeignKey(item => item.GroupId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(item => new { item.GroupId, item.Type, item.DirectKey }).IsUnique();
+        });
+        modelBuilder.Entity<ConversationParticipant>(entity =>
+        {
+            entity.HasKey(item => new { item.ConversationId, item.UserId });
+            entity.HasOne(item => item.Conversation).WithMany(item => item.Participants)
+                .HasForeignKey(item => item.ConversationId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(item => item.User).WithMany().HasForeignKey(item => item.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(item => item.UserId);
         });
         modelBuilder.Entity<CheckIn>(entity =>
         {
@@ -316,6 +370,10 @@ public sealed class TapMoodDbContext(DbContextOptions<TapMoodDbContext> options)
             entity.Property(item => item.MediaType).HasMaxLength(12).IsRequired();
             entity.Property(item => item.FileName).HasMaxLength(240).IsRequired();
             entity.Property(item => item.Status).HasMaxLength(24).HasDefaultValue("ready");
+            entity.Property(item => item.PreviewUrl).HasMaxLength(1000);
+            entity.Property(item => item.Provider).HasMaxLength(24);
+            entity.Property(item => item.ProviderMediaId).HasMaxLength(80);
+            entity.HasIndex(item => new { item.Provider, item.ProviderMediaId });
             entity.HasOne(item => item.Message).WithMany().HasForeignKey(item => item.MessageId).OnDelete(DeleteBehavior.Cascade);
         });
         modelBuilder.Entity<ChatReaction>(entity =>

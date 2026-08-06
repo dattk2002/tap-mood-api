@@ -79,6 +79,12 @@ public sealed class PushNotificationWorker(
 
         try
         {
+            var language = await db.Users
+                .Where(item => item.Id == notification.UserId)
+                .Select(item => item.Language)
+                .SingleOrDefaultAsync(token);
+            var localized = SystemTextCatalog.Notification(
+                notification.Type, language);
             #pragma warning disable CS0618
             var credential = GoogleCredential.FromFile(path)
                 .CreateScoped("https://www.googleapis.com/auth/firebase.messaging");
@@ -95,7 +101,7 @@ public sealed class PushNotificationWorker(
                 data["type"] = notification.Type;
                 using var response = await client.PostAsJsonAsync(
                     $"https://fcm.googleapis.com/v1/projects/{Uri.EscapeDataString(projectId)}/messages:send",
-                    new { message = new { token = target.Token, notification = new { title = notification.Title, body = notification.Body }, data } }, token);
+                    new { message = new { token = target.Token, notification = new { title = localized.Title, body = localized.Body }, data } }, token);
                 if (!response.IsSuccessStatusCode)
                     throw new HttpRequestException($"FCM returned {(int)response.StatusCode}");
             }

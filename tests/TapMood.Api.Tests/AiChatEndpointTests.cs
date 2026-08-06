@@ -41,7 +41,10 @@ public sealed class AiChatEndpointTests(TapMoodApiFactory factory)
             TestContext.Current.CancellationToken);
         var plainMessages = JsonDocument.Parse(await afterPlain.Content.ReadAsStringAsync(
             TestContext.Current.CancellationToken));
-        Assert.Single(plainMessages.RootElement.EnumerateArray());
+        Assert.Equal(2, plainMessages.RootElement.GetArrayLength());
+        Assert.Contains(
+            plainMessages.RootElement.EnumerateArray(),
+            item => item.GetProperty("message").GetString() == "group.created");
 
         using var tagged = await client.PostAsJsonAsync(
             $"/api/groups/{groupId}/chat/messages",

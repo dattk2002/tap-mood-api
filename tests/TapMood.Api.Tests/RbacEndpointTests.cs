@@ -38,7 +38,7 @@ public sealed class RbacEndpointTests(TapMoodApiFactory factory)
             TestContext.Current.CancellationToken);
         var roles = JsonDocument.Parse(await rolesResponse.Content.ReadAsStringAsync(
             TestContext.Current.CancellationToken));
-        Assert.Equal(["Owner", "Admin", "Member"],
+        Assert.Equal(["Owner", "Admin", "Moderator", "Member"],
             roles.RootElement.EnumerateArray().Select(item => item.GetProperty("name").GetString()));
         var ownerRoleId = roles.RootElement[0].GetProperty("id").GetGuid();
 
@@ -98,6 +98,18 @@ public sealed class RbacEndpointTests(TapMoodApiFactory factory)
             TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
 
+        using var memberAccessResponse = await memberClient.GetAsync(
+            $"/api/groups/{groupId}/me/access",
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, memberAccessResponse.StatusCode);
+        var memberAccess = JsonDocument.Parse(
+            await memberAccessResponse.Content.ReadAsStringAsync(
+                TestContext.Current.CancellationToken));
+        Assert.DoesNotContain(
+            "invite:create",
+            memberAccess.RootElement.GetProperty("permissions")
+                .EnumerateArray().Select(item => item.GetString()));
+
         using var forbidden = await memberClient.PostAsJsonAsync(
             $"/api/groups/{groupId}/roles",
             new
@@ -116,7 +128,7 @@ public sealed class RbacEndpointTests(TapMoodApiFactory factory)
             TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, assigned.StatusCode);
 
-        var memberRoleId = roles.RootElement[2].GetProperty("id").GetGuid();
+        var memberRoleId = roles.RootElement[3].GetProperty("id").GetGuid();
         using var cannotModifyEqualRole = await memberClient.PutAsJsonAsync(
             $"/api/groups/{groupId}/members/{memberUserId}/role",
             new { roleId = memberRoleId },
@@ -133,6 +145,38 @@ public sealed class RbacEndpointTests(TapMoodApiFactory factory)
             },
             TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.Created, adminAllowed.StatusCode);
+        var adminCreatedRole = JsonDocument.Parse(
+            await adminAllowed.Content.ReadAsStringAsync(
+                TestContext.Current.CancellationToken));
+        var adminCreatedRoleId = adminCreatedRole.RootElement
+            .GetProperty("id").GetGuid();
+        using var assignedMultiple = await client.PutAsJsonAsync(
+            $"/api/groups/{groupId}/members/{memberUserId}/roles",
+            new { roleIds = new[] { adminRoleId, adminCreatedRoleId } },
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, assignedMultiple.StatusCode);
+        var assignedMultipleJson = JsonDocument.Parse(
+            await assignedMultiple.Content.ReadAsStringAsync(
+                TestContext.Current.CancellationToken));
+        Assert.Equal(2, assignedMultipleJson.RootElement
+            .GetProperty("roles").GetArrayLength());
+
+        using var adminAccessResponse = await memberClient.GetAsync(
+            $"/api/groups/{groupId}/me/access",
+            TestContext.Current.CancellationToken);
+        var adminAccess = JsonDocument.Parse(
+            await adminAccessResponse.Content.ReadAsStringAsync(
+                TestContext.Current.CancellationToken));
+        Assert.Contains(
+            "invite:create",
+            adminAccess.RootElement.GetProperty("permissions")
+                .EnumerateArray().Select(item => item.GetString()));
+
+        using var lastAdminCannotLeave = await memberClient.PostAsJsonAsync(
+            $"/api/groups/{groupId}/leave",
+            new { successorOwnerUserId = (Guid?)null },
+            TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Conflict, lastAdminCannotLeave.StatusCode);
 
         using var reported = await memberClient.PostAsJsonAsync(
             "/api/reports",

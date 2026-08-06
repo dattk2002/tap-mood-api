@@ -17,13 +17,24 @@ public sealed class CloudinaryMediaService
 {
     private readonly Cloudinary? _cloudinary;
     private readonly int _playbackMinutes;
+    private readonly int _largeUploadChunkBytes;
 
     public CloudinaryMediaService(IConfiguration configuration)
     {
-        var cloudName = configuration["Cloudinary:CloudName"];
-        var apiKey = configuration["Cloudinary:ApiKey"];
-        var apiSecret = configuration["Cloudinary:ApiSecret"];
+        var cloudName = FirstConfigured(
+            configuration["Cloudinary:CloudName"],
+            configuration["CLOUDINARY_CLOUD_NAME"]);
+        var apiKey = FirstConfigured(
+            configuration["Cloudinary:ApiKey"],
+            configuration["CLOUDINARY_API_KEY"]);
+        var apiSecret = FirstConfigured(
+            configuration["Cloudinary:ApiSecret"],
+            configuration["CLOUDINARY_API_SECRET"]);
         _playbackMinutes = int.TryParse(configuration["Cloudinary:PlaybackUrlMinutes"], out var minutes) ? minutes : 60;
+        _largeUploadChunkBytes = Math.Clamp(
+            configuration.GetValue("Cloudinary:LargeUploadChunkMb", 20),
+            5,
+            100) * 1024 * 1024;
         if (string.IsNullOrWhiteSpace(cloudName) || string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(apiSecret))
             return;
         _cloudinary = new Cloudinary(new Account(cloudName, apiKey, apiSecret)) { Api = { Secure = true } };
@@ -41,13 +52,19 @@ public sealed class CloudinaryMediaService
         if (media.ContentType.StartsWith("video/", StringComparison.Ordinal) ||
             media.ContentType.StartsWith("audio/", StringComparison.Ordinal))
         {
-            var result = await _cloudinary!.UploadAsync(new VideoUploadParams
+            var parameters = new VideoUploadParams
             {
                 File = new FileDescription(media.Path),
                 PublicId = publicId,
                 Type = authenticated ? "authenticated" : "upload",
                 Overwrite = true
-            }, cancellationToken);
+            };
+            var result = media.SizeBytes > _largeUploadChunkBytes
+                ? await _cloudinary!.UploadLargeAsync(
+                    parameters,
+                    _largeUploadChunkBytes,
+                    cancellationToken)
+                : await _cloudinary!.UploadAsync(parameters, cancellationToken);
             EnsureSuccess(result.Error?.Message);
             return new CloudinaryMedia(
                 result.SecureUrl?.ToString() ?? string.Empty,
@@ -102,6 +119,19 @@ public sealed class CloudinaryMediaService
             .BuildUrl(publicId);
     }
 
+    public string? CreateVideoThumbnailUrl(string? publicId)
+    {
+        if (string.IsNullOrWhiteSpace(publicId)) return null;
+        EnsureConfigured();
+        return _cloudinary!.Api.UrlImgUp
+            .ResourceType("video")
+            .Type("authenticated")
+            .Signed(true)
+            .Format("jpg")
+            .Transform(new Transformation().RawTransformation("so_0,w_640,c_limit,q_auto"))
+            .BuildUrl(publicId);
+    }
+
     public async Task DeleteAsync(string? publicId, string? resourceType, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(publicId) || _cloudinary is null) return;
@@ -118,6 +148,10 @@ public sealed class CloudinaryMediaService
     private static bool IsLegacyR2Key(string value) =>
         value.StartsWith("pending/", StringComparison.OrdinalIgnoreCase) ||
         value.StartsWith("checkins/", StringComparison.OrdinalIgnoreCase);
+
+    private static string FirstConfigured(params string?[] values) =>
+        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))
+        ?.Trim() ?? string.Empty;
 
     private void EnsureConfigured()
     {

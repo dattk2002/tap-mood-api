@@ -8,7 +8,10 @@ public static class TapMoodMapping
     public static UserDto ToDto(this User user) =>
         new(user.Id, user.DisplayName, user.Email, user.Initial, user.AvatarUrl, user.ShareLocationOnVlogMap,
             user.Username, user.DateOfBirth, user.Pronouns, user.PhoneNumber, user.PhoneVerified, user.Bio,
-            user.TimeZone, user.Language, user.City, user.CountryCode, user.AvatarPreset, IsProfileComplete(user), user.HideActiveStatus, user.LastActiveAt, user.DarkMode);
+            user.TimeZone, user.Language, user.City, user.CountryCode, user.AvatarPreset, IsProfileComplete(user), user.HideActiveStatus, user.LastActiveAt, user.DarkMode,
+            user.ActivityStatusExpiresAt.HasValue && user.ActivityStatusExpiresAt <= DateTimeOffset.UtcNow ? null : user.StatusNote,
+            user.ActivityStatus,
+            user.ActivityStatusExpiresAt <= DateTimeOffset.UtcNow ? null : user.ActivityStatusExpiresAt);
 
     private static bool IsProfileComplete(User user) =>
         !string.IsNullOrWhiteSpace(user.Username) && user.DisplayName.Length is >= 5 and <= 20 && user.DateOfBirth.HasValue &&
@@ -48,7 +51,24 @@ public static class TapMoodMapping
             member.RoleId,
             member.Role?.Name,
             member.Role?.Color,
-            member.User?.Username);
+            member.User?.Username,
+            member.Roles
+                .Where(item => item.Role is not null)
+                .OrderBy(item => item.Role!.Position)
+                .Select(item => new MemberRoleDto(
+                    item.Role!.Id, item.Role.Name, item.Role.Color,
+                    item.Role.IsLeader, item.Role.IsSystem, item.Role.Position,
+                    item.Role.IconEmoji, item.Role.IconUrl))
+                .ToList(),
+            member.User?.StatusNote,
+            member.User?.ActivityStatus ?? "online",
+            member.User?.ActivityStatusExpiresAt,
+            member.User is not null && member.User.ActivityStatus != "invisible" && !member.User.HideActiveStatus && member.User.LastActiveAt.HasValue && DateTimeOffset.UtcNow - member.User.LastActiveAt.Value < TimeSpan.FromMinutes(2),
+            member.User is not null && member.User.ActivityStatus != "invisible" && !member.User.HideActiveStatus
+                ? member.User.LastActiveAt
+                : null,
+            member.User?.AvatarPreset,
+            member.User is not null && member.User.ActivityStatus != "invisible" && !member.User.HideActiveStatus);
 
     private static int? Age(DateOnly? birthDate)
     {
@@ -74,10 +94,10 @@ public static class TapMoodMapping
             checkIn.Note ?? string.Empty);
 
     public static NotificationDto ToDto(this Notification notification) =>
-        new(notification.Id, notification.Title, notification.Body, notification.IsRead, notification.CreatedAt);
+        new(notification.Id, notification.Title, notification.Body, notification.IsRead, notification.CreatedAt, notification.Type, notification.DataJson);
 
     public static ChatMessageDto ToDto(this ChatMessage message, string status = "sent") =>
-        new(message.Id, message.GroupId, message.UserId, message.RecipientUserId, message.User?.DisplayName ?? string.Empty, message.Message, status, message.CreatedAt, message.ReplyToMessageId, message.IsRecalled, SenderAvatarUrl: message.User?.AvatarUrl, IsAiGenerated: message.IsAiGenerated, AiModel: message.AiModel);
+        new(message.Id, message.GroupId, message.UserId, message.RecipientUserId, message.User?.DisplayName ?? string.Empty, message.Message, status, message.CreatedAt, message.ReplyToMessageId, message.IsRecalled, SenderAvatarUrl: message.User?.AvatarUrl, IsAiGenerated: message.IsAiGenerated, AiModel: message.AiModel, SystemKey: message.SystemKey, SystemDataJson: message.SystemDataJson);
 
     public static SettingsDto ToDto(this AppSettings settings) =>
         new(settings.CheckInIntervalMinutes, settings.SharePreciseLocation, settings.EnableNotifications,

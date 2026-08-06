@@ -14,7 +14,8 @@ public sealed record ValidationErrorResponse(string Code, string Message, Valida
 
 public sealed record UserDto(Guid Id, string DisplayName, string Email, string Initial, string? AvatarUrl, bool ShareLocationOnVlogMap,
     string? Username, DateOnly? DateOfBirth, string? Pronouns, string? PhoneNumber, bool PhoneVerified, string? Bio,
-    string? TimeZone, string? Language, string? City, string? CountryCode, string? AvatarPreset, bool IsProfileComplete, bool HideActiveStatus, DateTimeOffset? LastActiveAt, bool DarkMode);
+    string? TimeZone, string? Language, string? City, string? CountryCode, string? AvatarPreset, bool IsProfileComplete, bool HideActiveStatus, DateTimeOffset? LastActiveAt, bool DarkMode,
+    string? StatusNote = null, string ActivityStatus = "online", DateTimeOffset? ActivityStatusExpiresAt = null);
 public sealed record AuthResultDto(string Token, UserDto User, string? RefreshToken = null, DateTimeOffset? AccessTokenExpiresAt = null);
 public sealed record AvatarUploadDto(string Url);
 public sealed record GroupDto(
@@ -30,17 +31,28 @@ public sealed record GroupDto(
     int MemberCount);
 public sealed record GroupRoleDto(
     Guid Id, string Name, string Color, bool IsOwner, bool IsSystem, int Position,
-    IReadOnlyList<string> Permissions);
+    IReadOnlyList<string> Permissions, string? IconEmoji = null, string? IconUrl = null);
 public sealed record CreateGroupRoleRequest(
     [property: Required, MinLength(2), MaxLength(40)] string Name,
     [property: Required, RegularExpression("^#[0-9A-Fa-f]{6}$")] string Color,
-    [property: Required] string[] Permissions);
+    [property: Required] string[] Permissions,
+    [property: MaxLength(16)] string? IconEmoji = null);
 public sealed record UpdateGroupRoleRequest(
     [property: Required, MinLength(2), MaxLength(40)] string Name,
     [property: Required, RegularExpression("^#[0-9A-Fa-f]{6}$")] string Color,
     [property: Required] string[] Permissions,
-    int Position);
+    int Position,
+    [property: MaxLength(16)] string? IconEmoji = null);
 public sealed record AssignMemberRoleRequest(Guid RoleId);
+public sealed record AssignMemberRolesRequest([property: Required] Guid[] RoleIds);
+public sealed record MemberRoleDto(
+    Guid Id, string Name, string Color, bool IsOwner, bool IsSystem, int Position,
+    string? IconEmoji, string? IconUrl);
+public sealed record GroupAccessDto(
+    IReadOnlyList<string> Permissions,
+    IReadOnlyList<string> SystemRoles,
+    bool IsOwner);
+public sealed record LeaveGroupRequest(Guid? SuccessorOwnerUserId);
 public sealed record ModerateMemberRequest([property: MaxLength(300)] string? Reason);
 public sealed record GroupBanDto(Guid Id, Guid UserId, string DisplayName, string? Reason, DateTimeOffset CreatedAt);
 public sealed record BlockUserRequest(Guid UserId);
@@ -62,7 +74,10 @@ public sealed record ContentReportDto(
 public sealed record AuditLogDto(
     Guid Id, Guid? GroupId, Guid ActorUserId, string Action, string TargetType,
     Guid? TargetId, string? MetadataJson, DateTimeOffset CreatedAt);
-public sealed record MemberStatusDto(Guid Id, Guid GroupId, Guid UserId, string DisplayName, string Nickname, int? Age, string StatusText, MoodType Mood, bool IsCurrentUser, string? AvatarUrl, DateTimeOffset? LastCheckInAt, bool HasCheckedInToday, Guid? RoleId = null, string? RoleName = null, string? RoleColor = null, string? Username = null);
+public sealed record MemberStatusDto(Guid Id, Guid GroupId, Guid UserId, string DisplayName, string Nickname, int? Age, string StatusText, MoodType Mood, bool IsCurrentUser, string? AvatarUrl, DateTimeOffset? LastCheckInAt, bool HasCheckedInToday, Guid? RoleId = null, string? RoleName = null, string? RoleColor = null, string? Username = null, IReadOnlyList<MemberRoleDto>? Roles = null, string? StatusNote = null, string ActivityStatus = "online", DateTimeOffset? ActivityStatusExpiresAt = null, bool IsOnline = false, DateTimeOffset? LastActiveAt = null, string? AvatarPreset = null, bool IsActiveStatusVisible = true);
+public sealed record UpdateStatusRequest([property: MaxLength(100)] string? Note, [property: Required] string ActivityStatus, DateTimeOffset? ExpiresAt);
+public sealed record HeartbeatDto(DateTimeOffset LastActiveAt, string ActivityStatus);
+public sealed record MemberPresenceDto(Guid UserId, bool IsOnline, DateTimeOffset? LastActiveAt, string ActivityStatus, bool IsVisible = true);
 public sealed record CheckInStatusDto(Guid GroupId, DateTimeOffset NextCheckInAt, int MinutesRemaining, int IntervalMinutes, string Prompt);
 public sealed record CheckInDto(Guid Id, Guid GroupId, Guid UserId, string MemberName, MoodType Mood, string? PlaceName, double? Latitude, double? Longitude, string VideoUrl, DateTimeOffset CreatedAt, string Note);
 public sealed record CheckInVideoUploadDto(
@@ -82,7 +97,7 @@ public sealed record DailyLogDto(Guid GroupId, DateTimeOffset Date, string Daily
 public sealed record InviteDto(Guid Id, Guid GroupId, string EmailOrPhone, string InviteUrl, string Token, DateTimeOffset ExpiresAt);
 public sealed record InvitePreviewDto(Guid Id, Guid GroupId, string GroupName, string? GroupDescription, string EmailOrPhone, DateTimeOffset ExpiresAt, bool IsExpired, bool IsAccepted);
 public sealed record AcceptInviteDto(GroupDto Group, bool AlreadyMember);
-public sealed record NotificationDto(Guid Id, string Title, string Body, bool IsRead, DateTimeOffset CreatedAt);
+public sealed record NotificationDto(Guid Id, string Title, string Body, bool IsRead, DateTimeOffset CreatedAt, string Type, string? DataJson);
 public sealed record RegisterPushTokenRequest(
     [property: Required, MaxLength(500)] string Token,
     [property: Required, MaxLength(20)] string Platform);
@@ -97,7 +112,10 @@ public sealed record ChatMediaDto(
     string Status = "ready",
     int? Width = null,
     int? Height = null,
-    long? DurationMs = null);
+    long? DurationMs = null,
+    string? PreviewUrl = null,
+    string? Provider = null,
+    string? ProviderMediaId = null);
 public sealed record ChatReactionDto(string Emoji, int Count, bool ReactedByMe);
 public sealed record ChatReadByDto(Guid UserId, string DisplayName, string? AvatarUrl, DateTimeOffset ReadAt);
 public sealed record ChatReadReceiptDto(Guid GroupId, Guid ReaderUserId, string ReaderName, string? AvatarUrl, List<Guid> MessageIds, DateTimeOffset ReadAt);
@@ -109,9 +127,9 @@ public sealed record ChatMentionInputDto(
     [property: Range(0, 999)] int Start,
     [property: Range(2, 80)] int Length);
 public sealed record CheckInReferenceDto(Guid Id, Guid UserId, string AuthorName, string? AvatarUrl, MoodType Mood, string Note, string VideoUrl, DateTimeOffset CreatedAt, bool IsAvailable);
-public sealed record ChatMessageDto(Guid Id, Guid GroupId, Guid UserId, Guid? RecipientUserId, string SenderName, string Message, string Status, DateTimeOffset CreatedAt, Guid? ReplyToMessageId, bool IsRecalled, List<ChatMediaDto>? Media = null, List<ChatReactionDto>? Reactions = null, bool IsPinned = false, bool PinnedByMe = false, List<ChatReadByDto>? ReadBy = null, string? SenderAvatarUrl = null, bool IsAiGenerated = false, string? AiModel = null, List<ChatMentionDto>? Mentions = null, CheckInReferenceDto? ReferencedCheckIn = null);
+public sealed record ChatMessageDto(Guid Id, Guid GroupId, Guid UserId, Guid? RecipientUserId, string SenderName, string Message, string Status, DateTimeOffset CreatedAt, Guid? ReplyToMessageId, bool IsRecalled, List<ChatMediaDto>? Media = null, List<ChatReactionDto>? Reactions = null, bool IsPinned = false, bool PinnedByMe = false, List<ChatReadByDto>? ReadBy = null, string? SenderAvatarUrl = null, bool IsAiGenerated = false, string? AiModel = null, List<ChatMentionDto>? Mentions = null, CheckInReferenceDto? ReferencedCheckIn = null, string? SystemKey = null, string? SystemDataJson = null);
 public sealed record UnreadCountDto(int Count);
-public sealed record ConversationSummaryDto(Guid GroupId, Guid? PeerUserId, string Title, string? AvatarUrl, string Preview, DateTimeOffset UpdatedAt, int UnreadCount, bool LastMessageMine, bool LastMessageHasMedia, bool LastMessageRead, string? ReadByAvatarUrl);
+public sealed record ConversationSummaryDto(Guid GroupId, Guid? PeerUserId, string Title, string? AvatarUrl, string Preview, DateTimeOffset UpdatedAt, int UnreadCount, bool LastMessageMine, bool LastMessageHasMedia, bool LastMessageRead, string? ReadByAvatarUrl, string? LastMessageMediaType = null, bool LastMessageHasText = false);
 public sealed record ChatMessageMutationDto(Guid MessageId, string Kind, Guid ActorUserId, string? Emoji, bool Active);
 public sealed record UpdateDarkModeRequest(bool DarkMode);
 public sealed record MarkChatReadRequest([property: Required] List<Guid> MessageIds);
@@ -120,7 +138,7 @@ public sealed record HomeFeedDto(UserDto CurrentUser, GroupDto ActiveGroup, Chec
 public sealed record CheckInReactionDto(string Emoji, int Count, bool ReactedByMe);
 public sealed record CheckInCommentDto(Guid Id, Guid UserId, string AuthorName, string? AvatarUrl, string Content, DateTimeOffset CreatedAt, bool IsMine);
 public sealed record CheckInPostDto(Guid Id, Guid GroupId, Guid UserId, string DisplayName, string Nickname, string? AvatarUrl, MoodType Mood, string Note, string? PlaceName, string VideoUrl, DateTimeOffset CreatedAt, bool IsLocationShared, double? Latitude, double? Longitude, bool IsMine, List<CheckInReactionDto> Reactions, int CommentCount, List<CheckInCommentDto> LatestComments, string SlotTime = "12:00", Guid? ShareId = null, Guid? SharedByUserId = null, string? SharedByName = null, string? SharedByAvatarUrl = null, DateTimeOffset? SharedAt = null, bool SharedByMe = false);
-public sealed record MemberProfileDto(Guid UserId, Guid GroupId, string DisplayName, string Nickname, string? AvatarUrl, int? Age, string? Pronouns, string? City, string? CountryCode, string? Bio, MoodType Mood, string StatusText);
+public sealed record MemberProfileDto(Guid UserId, Guid GroupId, string DisplayName, string Nickname, string? AvatarUrl, int? Age, string? Pronouns, string? City, string? CountryCode, string? Bio, MoodType Mood, string StatusText, string? AvatarPreset = null);
 public sealed record CheckInPageDto(List<CheckInPostDto> Items, int NextOffset, bool HasMore);
 
 public sealed record RegisterRequest(
@@ -155,7 +173,7 @@ public sealed record RetentionPolicyDto(
 
 public sealed record UpdateLocationSharingRequest(bool ShareLocationOnVlogMap);
 public sealed record UpdateActiveStatusPrivacyRequest(bool HideActiveStatus);
-public sealed record PresenceDto(Guid UserId, bool IsOnline, DateTimeOffset? LastActiveAt);
+public sealed record PresenceDto(Guid UserId, bool IsOnline, DateTimeOffset? LastActiveAt, bool IsVisible = true);
 public sealed record TypingDto(Guid GroupId, Guid UserId, string DisplayName, string? AvatarUrl, Guid? RecipientUserId, bool IsTyping);
 public sealed record ChatThemeDto(Guid GroupId, Guid? UserAId, Guid? UserBId, string ThemeKey, string QuickEmoji, Guid UpdatedByUserId, string UpdatedByName, DateTimeOffset UpdatedAt);
 public sealed record UpdateChatThemeRequest(
@@ -190,7 +208,7 @@ public sealed record GroupMemberPreferencesDto(
     bool SharePreciseLocation);
 
 public sealed record UpdateGroupMemberPreferencesRequest(
-    [property: Required, MinLength(5), MaxLength(30)] string Nickname,
+    [property: MaxLength(30)] string? Nickname,
     bool EnableNotifications,
     bool SharePreciseLocation);
 
@@ -222,6 +240,15 @@ public sealed record SendChatMessageRequest(
     Guid? ReplyToMessageId = null,
     List<ChatMentionInputDto>? Mentions = null,
     Guid? ReferencedCheckInId = null);
+public sealed record SendChatGifRequest(
+    [property: Required, MaxLength(80)] string ProviderMediaId,
+    [property: Required, Url, MaxLength(500)] string Url,
+    [property: Required, Url, MaxLength(1000)] string PreviewUrl,
+    [property: Range(1, 4096)] int Width,
+    [property: Range(1, 4096)] int Height,
+    [property: MaxLength(50)] string? SearchQuery = null,
+    Guid? RecipientUserId = null,
+    Guid? ReplyToMessageId = null);
 public sealed record MoodSyncAskRequest(
     [property: Required, MinLength(1), MaxLength(500)] string Message);
 public sealed record ReactToMessageRequest(

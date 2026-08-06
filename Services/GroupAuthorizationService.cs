@@ -25,6 +25,37 @@ public static class GroupPermissions
 
 public sealed class GroupAuthorizationService
 {
+    public async Task<string[]> GetPermissionsAsync(
+        TapMoodDbContext db,
+        Guid groupId,
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        var group = await db.Groups.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == groupId, cancellationToken);
+        if (group is null) return [];
+        if (group.OwnerUserId == userId) return GroupPermissions.All.Order().ToArray();
+
+        var member = await db.GroupMembers.AsNoTracking()
+            .Where(item => item.GroupId == groupId && item.UserId == userId)
+            .Select(item => new { item.Id, item.RoleId })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (member is null) return [];
+        var linkedRoleIds = db.GroupMemberRoles
+            .Where(item => item.GroupMemberId == member.Id)
+            .Select(item => item.RoleId);
+        if (member.RoleId.HasValue)
+            linkedRoleIds = linkedRoleIds.Concat(db.GroupRoles
+                .Where(item => item.Id == member.RoleId.Value)
+                .Select(item => item.Id));
+        return await db.RolePermissions
+            .Where(item => linkedRoleIds.Contains(item.RoleId))
+            .Select(item => item.Resource + ":" + item.Action)
+            .Distinct()
+            .Order()
+            .ToArrayAsync(cancellationToken);
+    }
+
     public async Task<bool> HasPermissionAsync(
         TapMoodDbContext db,
         Guid groupId,
@@ -39,13 +70,24 @@ public sealed class GroupAuthorizationService
         var separator = permission.IndexOf(':');
         var resource = permission[..separator];
         var action = permission[(separator + 1)..];
-        return await db.GroupMembers
-            .Where(item => item.GroupId == groupId && item.UserId == userId && item.RoleId != null)
-            .SelectMany(item => db.RolePermissions.Where(permissionItem =>
-                permissionItem.RoleId == item.RoleId &&
-                permissionItem.Resource == resource &&
-                permissionItem.Action == action))
-            .AnyAsync(cancellationToken);
+        var member = await db.GroupMembers.AsNoTracking()
+            .Where(item => item.GroupId == groupId && item.UserId == userId)
+            .Select(item => new { item.Id, item.RoleId })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (member is null) return false;
+
+        var roleIds = db.GroupMemberRoles
+            .Where(item => item.GroupMemberId == member.Id)
+            .Select(item => item.RoleId);
+        if (member.RoleId.HasValue)
+            roleIds = roleIds.Concat(db.GroupRoles
+                .Where(item => item.Id == member.RoleId.Value)
+                .Select(item => item.Id));
+
+        return await db.RolePermissions.AnyAsync(permissionItem =>
+            roleIds.Contains(permissionItem.RoleId) &&
+            permissionItem.Resource == resource &&
+            permissionItem.Action == action, cancellationToken);
     }
 
     public async Task<Dictionary<string, GroupRole>> CreateDefaultRolesAsync(
@@ -55,11 +97,21 @@ public sealed class GroupAuthorizationService
         {
             ["Owner"] = NewRole(groupId, "Owner", "#FF7A3D", true, true, 0),
             ["Admin"] = NewRole(groupId, "Admin", "#8B5CF6", false, true, 1),
-            ["Member"] = NewRole(groupId, "Member", "#64748B", false, true, 2)
+            ["Moderator"] = NewRole(groupId, "Moderator", "#0EA5E9", false, true, 2),
+            ["Member"] = NewRole(groupId, "Member", "#64748B", false, true, 3)
         };
         db.GroupRoles.AddRange(roles.Values);
         AddPermissions(db, roles["Owner"], GroupPermissions.All);
         AddPermissions(db, roles["Admin"], GroupPermissions.All.Where(item => item != GroupPermissions.GroupDelete));
+        AddPermissions(db, roles["Moderator"],
+        [
+            GroupPermissions.InviteCreate,
+            GroupPermissions.RolesManage,
+            GroupPermissions.MembersManage,
+            GroupPermissions.CheckInsModerate,
+            GroupPermissions.ChatModerate,
+            GroupPermissions.AiInvoke
+        ]);
         AddPermissions(db, roles["Member"], [GroupPermissions.AiInvoke]);
         return roles;
     }

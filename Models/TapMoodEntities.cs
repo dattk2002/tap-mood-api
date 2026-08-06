@@ -57,6 +57,9 @@ public sealed class User
     public string? CountryCode { get; set; }
     public string? AvatarPreset { get; set; }
     public bool HideActiveStatus { get; set; }
+    public string? StatusNote { get; set; }
+    public string ActivityStatus { get; set; } = "online";
+    public DateTimeOffset? ActivityStatusExpiresAt { get; set; }
     public DateTimeOffset? LastActiveAt { get; set; }
     public bool DarkMode { get; set; }
     public int TokenVersion { get; set; }
@@ -170,6 +173,28 @@ public sealed class ChatMediaJobFileEntity
     public ChatMediaJobEntity? Job { get; set; }
 }
 
+public sealed class ChatVideoUploadSession
+{
+    public Guid Id { get; set; }
+    public Guid GroupId { get; set; }
+    public Guid UserId { get; set; }
+    public Guid? RecipientUserId { get; set; }
+    public Guid? ReplyToMessageId { get; set; }
+    public Guid? JobId { get; set; }
+    public string Message { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+    public string ContentType { get; set; } = string.Empty;
+    public string Fingerprint { get; set; } = string.Empty;
+    public string Path { get; set; } = string.Empty;
+    public string Status { get; set; } = "active";
+    public long TotalBytes { get; set; }
+    public long UploadedBytes { get; set; }
+    public int ChunkSizeBytes { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+}
+
 public sealed class Group
 {
     public Guid Id { get; set; }
@@ -202,6 +227,18 @@ public sealed class GroupMember
     public Group? Group { get; set; }
     public User? User { get; set; }
     public GroupRole? Role { get; set; }
+    public List<GroupMemberRole> Roles { get; set; } = [];
+}
+
+public sealed class GroupMemberRole
+{
+    public Guid GroupMemberId { get; set; }
+    public Guid RoleId { get; set; }
+    public DateTimeOffset AssignedAt { get; set; }
+    public Guid? AssignedByUserId { get; set; }
+
+    public GroupMember? GroupMember { get; set; }
+    public GroupRole? Role { get; set; }
 }
 
 public sealed class GroupRole
@@ -213,8 +250,12 @@ public sealed class GroupRole
     public bool IsLeader { get; set; }
     public bool IsSystem { get; set; }
     public int Position { get; set; }
+    public string? IconEmoji { get; set; }
+    public string? IconUrl { get; set; }
+    public string? IconPublicId { get; set; }
 
     public Group? Group { get; set; }
+    public List<GroupMemberRole> Members { get; set; } = [];
 }
 
 public sealed class RolePermission
@@ -358,13 +399,38 @@ public sealed class NotificationPreference
     public TimeOnly? QuietHoursEnd { get; set; }
 }
 
+public sealed class Conversation
+{
+    public Guid Id { get; set; }
+    public Guid GroupId { get; set; }
+    public string Type { get; set; } = "group";
+    public string? DirectKey { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public Group? Group { get; set; }
+    public List<ConversationParticipant> Participants { get; set; } = [];
+}
+
+public sealed class ConversationParticipant
+{
+    public Guid ConversationId { get; set; }
+    public Guid UserId { get; set; }
+    public DateTimeOffset JoinedAt { get; set; }
+
+    public Conversation? Conversation { get; set; }
+    public User? User { get; set; }
+}
+
 public sealed class ChatMessage
 {
     public Guid Id { get; set; }
     public Guid GroupId { get; set; }
     public Guid UserId { get; set; }
     public Guid? RecipientUserId { get; set; }
+    public Guid? ConversationId { get; set; }
     public string Message { get; set; } = string.Empty;
+    public string? SystemKey { get; set; }
+    public string? SystemDataJson { get; set; }
     public Guid? ReplyToMessageId { get; set; }
     public Guid? ReferencedCheckInId { get; set; }
     public bool IsRecalled { get; set; }
@@ -376,6 +442,7 @@ public sealed class ChatMessage
 
     public User? User { get; set; }
     public User? RecipientUser { get; set; }
+    public Conversation? Conversation { get; set; }
 }
 
 public sealed class ChatMention
@@ -415,6 +482,10 @@ public sealed class ChatMedia
     public int? Width { get; set; }
     public int? Height { get; set; }
     public long? DurationMs { get; set; }
+    public string? PreviewUrl { get; set; }
+    public string? Provider { get; set; }
+    public string? ProviderMediaId { get; set; }
+    public DateTimeOffset? ProviderMetadataRefreshedAt { get; set; }
     public ChatMessage? Message { get; set; }
 }
 

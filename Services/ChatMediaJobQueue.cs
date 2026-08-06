@@ -22,6 +22,11 @@ public sealed record ChatMediaJobSnapshot(
     string Stage,
     ChatMessageDto? Result,
     string? Error);
+public sealed record ChatMediaJobProgressDto(
+    Guid JobId,
+    string Status,
+    string Stage,
+    string? Error = null);
 
 public sealed class ChatMediaJobQueue(
     IServiceScopeFactory scopeFactory,
@@ -31,6 +36,14 @@ public sealed class ChatMediaJobQueue(
 {
     private readonly string _workerId = $"{Environment.MachineName}-{Guid.NewGuid():N}";
     private readonly SemaphoreSlim _workSignal = new(0, 1);
+    private TimeSpan LeaseDuration => TimeSpan.FromMinutes(Math.Clamp(
+        configuration.GetValue("Media:JobLeaseMinutes", 15),
+        5,
+        60));
+    private TimeSpan LeaseHeartbeatInterval => TimeSpan.FromSeconds(Math.Clamp(
+        configuration.GetValue("Media:JobLeaseHeartbeatSeconds", 60),
+        15,
+        300));
 
     public string StorageRoot
     {
@@ -108,7 +121,8 @@ public sealed class ChatMediaJobQueue(
                     message.CreatedAt, message.ReplyToMessageId, message.IsRecalled,
                     media.Select(item => new ChatMediaDto(
                         item.Id, item.Url, item.MediaType, item.FileName, item.SizeBytes,
-                        item.Status, item.Width, item.Height, item.DurationMs)).ToList(),
+                        item.Status, item.Width, item.Height, item.DurationMs,
+                        item.PreviewUrl, item.Provider, item.ProviderMediaId)).ToList(),
                     SenderAvatarUrl: message.User?.AvatarUrl);
             }
         }
@@ -199,16 +213,25 @@ public sealed class ChatMediaJobQueue(
                 .SetProperty(item => item.Status, "processing")
                 .SetProperty(item => item.Stage, "optimizing")
                 .SetProperty(item => item.LeaseOwner, _workerId)
-                .SetProperty(item => item.LeaseExpiresAt, now.AddMinutes(5))
+                .SetProperty(item => item.LeaseExpiresAt, now.Add(LeaseDuration))
                 .SetProperty(item => item.UpdatedAt, now),
                 cancellationToken);
         if (claimed == 0) return true;
 
         var job = await db.ChatMediaJobs.Include(item => item.Files)
             .SingleAsync(item => item.Id == candidateId, cancellationToken);
+        await NotifyProgressAsync(job, cancellationToken);
+        using var heartbeatCancellation =
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var heartbeat = MaintainLeaseAsync(job.Id, heartbeatCancellation);
         try
         {
-            var result = await ProcessAsync(job, db, scope.ServiceProvider, cancellationToken);
+            var result = await ProcessAsync(
+                job,
+                db,
+                scope.ServiceProvider,
+                heartbeatCancellation.Token);
+            await StopLeaseHeartbeatAsync(heartbeatCancellation, heartbeat);
             job.Status = "completed";
             job.Stage = "finalizing";
             job.ResultMessageId = result.Id;
@@ -217,11 +240,19 @@ public sealed class ChatMediaJobQueue(
             job.LeaseExpiresAt = null;
             job.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(cancellationToken);
+            await NotifyProgressAsync(job, cancellationToken);
             DeleteInputs(job.Files);
         }
         catch (Exception error)
         {
+            await StopLeaseHeartbeatAsync(heartbeatCancellation, heartbeat);
             logger.LogError(error, "Chat media job {JobId} failed.", job.Id);
+            await db.Entry(job).ReloadAsync(CancellationToken.None);
+            if (job.Status == "cancelled")
+            {
+                DeleteInputs(job.Files);
+                return true;
+            }
             job.Attempts++;
             var maxAttempts = Math.Clamp(configuration.GetValue("Media:JobMaxAttempts", 3), 1, 10);
             if (job.Attempts < maxAttempts)
@@ -243,6 +274,7 @@ public sealed class ChatMediaJobQueue(
             job.LeaseExpiresAt = null;
             job.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(CancellationToken.None);
+            await NotifyProgressAsync(job, CancellationToken.None);
         }
         return true;
     }
@@ -278,8 +310,9 @@ public sealed class ChatMediaJobQueue(
                             : MediaPurpose.ChatDocument;
                 await using var optimized = await processor.ProcessAsync(formFile, purpose, cancellationToken);
                 job.Stage = "uploading";
-                job.LeaseExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5);
+                job.LeaseExpiresAt = DateTimeOffset.UtcNow.Add(LeaseDuration);
                 await db.SaveChangesAsync(cancellationToken);
+                await NotifyProgressAsync(job, cancellationToken);
                 var media = await cloudinary.UploadAsync(
                     optimized,
                     $"tapmood/chat/{job.GroupId:N}/{job.UserId:N}/{Guid.NewGuid():N}",
@@ -301,6 +334,10 @@ public sealed class ChatMediaJobQueue(
                 Message = job.Message,
                 CreatedAt = DateTimeOffset.UtcNow
             };
+            job.Stage = "finalizing";
+            job.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(cancellationToken);
+            await NotifyProgressAsync(job, cancellationToken);
             db.ChatMessages.Add(message);
             foreach (var item in uploaded)
                 db.ChatMedia.Add(new ChatMedia
@@ -310,6 +347,9 @@ public sealed class ChatMediaJobQueue(
                     Url = item.Media.Url,
                     PublicId = item.Media.PublicId,
                     MediaType = item.Media.ResourceType,
+                    PreviewUrl = item.Media.ResourceType == "video"
+                        ? cloudinary.CreateVideoThumbnailUrl(item.Media.PublicId)
+                        : null,
                     FileName = item.File.FileName,
                     SizeBytes = item.Media.SizeBytes,
                     Status = "ready",
@@ -353,6 +393,75 @@ public sealed class ChatMediaJobQueue(
         foreach (var file in files)
         {
             try { File.Delete(file.Path); } catch { }
+        }
+    }
+
+    private Task NotifyProgressAsync(
+        ChatMediaJobEntity job,
+        CancellationToken cancellationToken) =>
+        realtime.Clients.Group(TapMoodRealtimeHub.UserGroup(job.UserId))
+            .SendAsync(
+                "chat.media.job.changed",
+                new ChatMediaJobProgressDto(
+                    job.Id,
+                    job.Status,
+                    job.Stage,
+                    job.Error),
+                cancellationToken);
+
+    private async Task MaintainLeaseAsync(
+        Guid jobId,
+        CancellationTokenSource cancellation)
+    {
+        var cancellationToken = cancellation.Token;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            await Task.Delay(LeaseHeartbeatInterval, cancellationToken);
+            try
+            {
+                using var scope = scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<TapMoodDbContext>();
+                var now = DateTimeOffset.UtcNow;
+                var renewed = await db.ChatMediaJobs
+                    .Where(item =>
+                        item.Id == jobId &&
+                        item.Status == "processing" &&
+                        item.LeaseOwner == _workerId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.LeaseExpiresAt, now.Add(LeaseDuration))
+                        .SetProperty(item => item.UpdatedAt, now),
+                        cancellationToken);
+                if (renewed == 0)
+                {
+                    cancellation.Cancel();
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception error)
+            {
+                logger.LogWarning(
+                    error,
+                    "Unable to renew lease for chat media job {JobId}.",
+                    jobId);
+            }
+        }
+    }
+
+    private static async Task StopLeaseHeartbeatAsync(
+        CancellationTokenSource cancellation,
+        Task heartbeat)
+    {
+        cancellation.Cancel();
+        try
+        {
+            await heartbeat;
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 }

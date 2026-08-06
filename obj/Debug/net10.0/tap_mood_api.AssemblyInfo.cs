@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("TapMood.Api")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+2d2ef64d19d7a6af9d570125576c821e4dbd0f0e")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+c913f9affd03d90cf699d2a745a32be3c485eab0")]
 [assembly: System.Reflection.AssemblyProductAttribute("TapMood.Api")]
 [assembly: System.Reflection.AssemblyTitleAttribute("TapMood.Api")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

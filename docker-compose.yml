@@ -17,6 +17,8 @@ services:
 
   api:
     build: .
+    env_file:
+      - env
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
       ASPNETCORE_URLS: http://0.0.0.0:8080
@@ -38,9 +40,9 @@ services:
       Google__ClientId: ${Google__ClientId:-}
       Google__ClientSecret: ${Google__ClientSecret:-}
       GoogleMaps__ApiKey: ${GoogleMaps__ApiKey:-}
-      Cloudinary__CloudName: ${CLOUDINARY_CLOUD_NAME:-}
-      Cloudinary__ApiKey: ${CLOUDINARY_API_KEY:-}
-      Cloudinary__ApiSecret: ${CLOUDINARY_API_SECRET:-}
+      Media__JobStoragePath: /app/data/media-jobs
+    volumes:
+      - tap_mood_media_jobs:/app/data/media-jobs
     ports:
       - "5198:8080"
     depends_on:
@@ -49,3 +51,4 @@ services:
 
 volumes:
   tap_mood_pgdata:
+  tap_mood_media_jobs:

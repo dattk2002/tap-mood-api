@@ -31,14 +31,33 @@ public sealed class TapMoodRealtimeHub(TapMoodDbContext db) : Hub
             await Groups.AddToGroupAsync(Context.ConnectionId, GroupRoom(groupId));
         }
 
-        var visibleMembers = await db.GroupMembers.Include(member => member.User)
-            .Where(member => groupIds.Contains(member.GroupId) && member.UserId != userId && !member.User!.HideActiveStatus)
+        var members = await db.GroupMembers.Include(member => member.User)
+            .Where(member => groupIds.Contains(member.GroupId) && member.UserId != userId)
             .Select(member => member.User!).Distinct().ToListAsync();
-        foreach (var member in visibleMembers)
-            await Clients.Caller.SendAsync("chat.presence.changed", new PresenceDto(member.Id, Connections.ContainsKey(member.Id), member.LastActiveAt));
-        if (currentUser?.HideActiveStatus == false)
+        foreach (var member in members)
+        {
+            var visible = member.ActivityStatus != "invisible" && !member.HideActiveStatus;
+            await Clients.Caller.SendAsync(
+                "chat.presence.changed",
+                new PresenceDto(
+                    member.Id,
+                    visible && Connections.ContainsKey(member.Id),
+                    visible ? member.LastActiveAt : null,
+                    visible));
+        }
+        if (currentUser is not null)
+        {
+            var visible = currentUser.ActivityStatus != "invisible" &&
+                          !currentUser.HideActiveStatus;
             foreach (var groupId in groupIds)
-                await Clients.OthersInGroup(GroupRoom(groupId)).SendAsync("chat.presence.changed", new PresenceDto(userId, true, currentUser.LastActiveAt));
+                await Clients.OthersInGroup(GroupRoom(groupId)).SendAsync(
+                    "chat.presence.changed",
+                    new PresenceDto(
+                        userId,
+                        visible,
+                        visible ? currentUser.LastActiveAt : null,
+                        visible));
+        }
 
         await base.OnConnectedAsync();
     }
@@ -53,11 +72,19 @@ public sealed class TapMoodRealtimeHub(TapMoodDbContext db) : Hub
         {
             user.LastActiveAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync();
-            if (!user.HideActiveStatus && remaining == 0)
+            if (remaining == 0)
             {
+                var visible = user.ActivityStatus != "invisible" &&
+                              !user.HideActiveStatus;
                 var groups = await db.GroupMembers.Where(member => member.UserId == userId).Select(member => member.GroupId).ToListAsync();
                 foreach (var groupId in groups)
-                    await Clients.Group(GroupRoom(groupId)).SendAsync("chat.presence.changed", new PresenceDto(userId, false, user.LastActiveAt));
+                    await Clients.Group(GroupRoom(groupId)).SendAsync(
+                        "chat.presence.changed",
+                        new PresenceDto(
+                            userId,
+                            false,
+                            visible ? user.LastActiveAt : null,
+                            visible));
             }
         }
         await base.OnDisconnectedAsync(exception);

@@ -124,6 +124,21 @@ namespace TapMood.Api.Data.Migrations
                     b.Property<Guid>("MessageId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("PreviewUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Provider")
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<string>("ProviderMediaId")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<DateTimeOffset?>("ProviderMetadataRefreshedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("PublicId")
                         .IsRequired()
                         .HasMaxLength(300)
@@ -150,6 +165,8 @@ namespace TapMood.Api.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("MessageId");
+
+                    b.HasIndex("Provider", "ProviderMediaId");
 
                     b.ToTable("ChatMedia");
                 });
@@ -311,6 +328,9 @@ namespace TapMood.Api.Data.Migrations
                     b.Property<Guid?>("AiRequestedByUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("ConversationId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -337,6 +357,14 @@ namespace TapMood.Api.Data.Migrations
                     b.Property<Guid?>("ReplyToMessageId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("SystemDataJson")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("SystemKey")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
 
@@ -347,6 +375,8 @@ namespace TapMood.Api.Data.Migrations
                     b.HasIndex("ReferencedCheckInId");
 
                     b.HasIndex("UserId");
+
+                    b.HasIndex("ConversationId", "CreatedAt");
 
                     b.HasIndex("GroupId", "UserId", "RecipientUserId");
 
@@ -487,6 +517,84 @@ namespace TapMood.Api.Data.Migrations
                     NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("GroupId", "UserAId", "UserBId"), false);
 
                     b.ToTable("ChatThemes");
+                });
+
+            modelBuilder.Entity("TapMood.Api.Models.ChatVideoUploadSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ChunkSizeBytes")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(240)
+                        .HasColumnType("character varying(240)");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("JobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Path")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid?>("RecipientUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ReplyToMessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<long>("TotalBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("UploadedBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JobId");
+
+                    b.HasIndex("UserId", "Status", "ExpiresAt");
+
+                    b.ToTable("ChatVideoUploadSessions");
                 });
 
             modelBuilder.Entity("TapMood.Api.Models.CheckIn", b =>
@@ -749,6 +857,53 @@ namespace TapMood.Api.Data.Migrations
                     b.ToTable("ContentReports");
                 });
 
+            modelBuilder.Entity("TapMood.Api.Models.Conversation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DirectKey")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("GroupId", "Type", "DirectKey")
+                        .IsUnique();
+
+                    b.ToTable("Conversations");
+                });
+
+            modelBuilder.Entity("TapMood.Api.Models.ConversationParticipant", b =>
+                {
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("JoinedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("ConversationId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("ConversationParticipants");
+                });
+
             modelBuilder.Entity("TapMood.Api.Models.DevicePushToken", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1004,6 +1159,27 @@ namespace TapMood.Api.Data.Migrations
                     b.ToTable("GroupMembers");
                 });
 
+            modelBuilder.Entity("TapMood.Api.Models.GroupMemberRole", b =>
+                {
+                    b.Property<Guid>("GroupMemberId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RoleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AssignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("AssignedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("GroupMemberId", "RoleId");
+
+                    b.HasIndex("RoleId");
+
+                    b.ToTable("GroupMemberRoles");
+                });
+
             modelBuilder.Entity("TapMood.Api.Models.GroupRole", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1017,6 +1193,18 @@ namespace TapMood.Api.Data.Migrations
 
                     b.Property<Guid>("GroupId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("IconEmoji")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("IconPublicId")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("IconUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<bool>("IsLeader")
                         .HasColumnType("boolean");
@@ -1338,6 +1526,16 @@ namespace TapMood.Api.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ActivityStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasDefaultValue("online");
+
+                    b.Property<DateTimeOffset?>("ActivityStatusExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("AuthProvider")
                         .IsRequired()
                         .HasMaxLength(40)
@@ -1437,6 +1635,10 @@ namespace TapMood.Api.Data.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(true);
 
+                    b.Property<string>("StatusNote")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<string>("TimeZone")
                         .HasMaxLength(80)
                         .HasColumnType("character varying(80)");
@@ -1532,6 +1734,11 @@ namespace TapMood.Api.Data.Migrations
 
             modelBuilder.Entity("TapMood.Api.Models.ChatMessage", b =>
                 {
+                    b.HasOne("TapMood.Api.Models.Conversation", "Conversation")
+                        .WithMany()
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("TapMood.Api.Models.Group", null)
                         .WithMany()
                         .HasForeignKey("GroupId")
@@ -1552,6 +1759,8 @@ namespace TapMood.Api.Data.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Conversation");
 
                     b.Navigation("RecipientUser");
 
@@ -1626,6 +1835,36 @@ namespace TapMood.Api.Data.Migrations
                     b.Navigation("SharedByUser");
                 });
 
+            modelBuilder.Entity("TapMood.Api.Models.Conversation", b =>
+                {
+                    b.HasOne("TapMood.Api.Models.Group", "Group")
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Group");
+                });
+
+            modelBuilder.Entity("TapMood.Api.Models.ConversationParticipant", b =>
+                {
+                    b.HasOne("TapMood.Api.Models.Conversation", "Conversation")
+                        .WithMany("Participants")
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TapMood.Api.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Conversation");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("TapMood.Api.Models.Group", b =>
                 {
                     b.HasOne("TapMood.Api.Models.User", null)
@@ -1669,6 +1908,25 @@ namespace TapMood.Api.Data.Migrations
                     b.Navigation("Role");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TapMood.Api.Models.GroupMemberRole", b =>
+                {
+                    b.HasOne("TapMood.Api.Models.GroupMember", "GroupMember")
+                        .WithMany("Roles")
+                        .HasForeignKey("GroupMemberId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TapMood.Api.Models.GroupRole", "Role")
+                        .WithMany("Members")
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("GroupMember");
+
+                    b.Navigation("Role");
                 });
 
             modelBuilder.Entity("TapMood.Api.Models.GroupRole", b =>
@@ -1716,6 +1974,21 @@ namespace TapMood.Api.Data.Migrations
             modelBuilder.Entity("TapMood.Api.Models.ChatMediaJobEntity", b =>
                 {
                     b.Navigation("Files");
+                });
+
+            modelBuilder.Entity("TapMood.Api.Models.Conversation", b =>
+                {
+                    b.Navigation("Participants");
+                });
+
+            modelBuilder.Entity("TapMood.Api.Models.GroupMember", b =>
+                {
+                    b.Navigation("Roles");
+                });
+
+            modelBuilder.Entity("TapMood.Api.Models.GroupRole", b =>
+                {
+                    b.Navigation("Members");
                 });
 #pragma warning restore 612, 618
         }

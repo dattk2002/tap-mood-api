@@ -10,13 +10,49 @@ Requirements: Docker Desktop with Docker Compose.
 ```powershell
 git clone https://github.com/dattk2002/tap-mood-api.git
 cd tap-mood-api
-Copy-Item env.example .env   # optional; edit when integrations are needed
+Copy-Item env.example env   # optional; edit when integrations are needed
 docker compose up --build
 ```
 
-The defaults work without a `.env` file. A local `.env` is only needed to
+The defaults work without an `env` file. A local `env` is only needed to
 override credentials or configure Google, Gemini, Cloudinary, and other
-integrations. Never commit `.env`.
+integrations. Never commit `env`.
+
+### KLIPY GIF metadata
+
+Create an API key in the [KLIPY Partner Panel](https://partner.klipy.com/) and
+set `KLIPY__API_KEY` in this API project's `env`. Docker Compose loads that
+file into the API container. The Flutter project keeps its own
+copy under `TAP_MOOD_KLIPY_API_KEY`; the projects do not share environment
+files, and KLIPY does not require a separate client key.
+
+### Chat video uploads
+
+Chat accepts one video per message, optionally with text, up to 5 minutes and
+250 MB. New clients create a resumable upload session and send sequential
+8 MB chunks with an exact byte offset and SHA-256 checksum. Sessions survive
+network interruption for 24 hours; each user may hold at most two active
+sessions and 500 MB of active uploads. `Media__VideoUploadChunkMb` can tune the
+chunk size between 5 and 10 MB.
+
+After every byte is received, the API queues the existing H.264 720p/30fps
+optimization and chunked Cloudinary delivery pipeline. Processing stages are
+pushed through `chat.media.job.changed` over SignalR, with the job status
+endpoint retained as a 5-second client fallback. The original multipart
+endpoint remains available for older clients and non-video attachments.
+Long-running jobs renew their processing lease while FFmpeg and Cloudinary are
+working.
+
+Kestrel accepts up to 300 MB. If production places a reverse proxy in front of
+the API, configure at least the same request limit. For Nginx:
+
+```nginx
+client_max_body_size 300m;
+proxy_request_buffering off;
+```
+
+Also verify any CDN or hosting provider request-size and timeout limits before
+enabling 250 MB production uploads.
 
 - API: `http://localhost:5198`
 - Swagger: `http://localhost:5198/swagger`
@@ -28,7 +64,7 @@ volume, use `docker compose down --volumes`.
 
 ## Run without Docker
 
-Start a PostgreSQL 17 instance, copy `env.example` to `.env` if your terminal or
+Start a PostgreSQL 17 instance, copy `env.example` to `env` if your terminal or
 IDE loads dotenv files, then provide the required environment variables and run:
 
 ```powershell
